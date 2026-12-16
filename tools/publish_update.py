@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """
-نشر تحديث جديد للعبة على ريبو yarmka/yuno-updates (GitHub Releases).
+نشر تحديث جديد للعبة على ريبو yarmka/rivalstreet-updates (GitHub Releases).
 
 مثال:
   set GITHUB_TOKEN=xxxx            (ويندوز)      /   export GITHUB_TOKEN=xxxx   (لينكس/ماك)
   python tools/publish_update.py --code 2 --name 1.0.1 \
-      --arm64 build/Yuno-arm64.apk --arm32 build/Yuno-arm32.apk \
+      --arm64 build/RivalStreet-arm64.apk --arm32 build/RivalStreet-arm32.apk \
       --add "سيارة جديدة" --fix "تقليل اللاج في الغابة"
 
 - --code   لازم يطابق version/code في export_presets (ويكون أكبر من النسخة المثبتة عند اللاعبين).
@@ -22,7 +22,7 @@ import sys
 import urllib.error
 import urllib.request
 
-REPO = "yarmka/yuno-updates"
+REPO = "yarmka/rivalstreet-updates"
 API = "https://api.github.com"
 UPLOADS = "https://uploads.github.com"
 
@@ -32,7 +32,7 @@ def api(method, url, token, body=None, headers=None, data=None, length=None):
         "Authorization": "Bearer " + token,
         "Accept": "application/vnd.github+json",
         "X-GitHub-Api-Version": "2022-11-28",
-        "User-Agent": "yuno-publish",
+        "User-Agent": "rivalstreet-publish",
     }
     if headers:
         h.update(headers)
@@ -100,7 +100,7 @@ def main():
     tag = "v" + a.name
     apk = {}
     for abi, path in builds.items():
-        asset = "Yuno-%s.apk" % abi
+        asset = "RivalStreet-%s.apk" % abi
         print("sha256 %s ..." % asset)
         apk[abi] = {
             "url": "https://github.com/%s/releases/download/%s/%s" % (REPO, tag, asset),
@@ -123,13 +123,13 @@ def main():
 
     # 1) Release كمسودة (حتى ما يصير "latest" قبل ما ترتفع كل الملفات)
     rel = api("POST", "%s/repos/%s/releases" % (API, REPO), token, body={
-        "tag_name": tag, "name": "Yuno " + a.name, "body": "\n".join(legacy),
+        "tag_name": tag, "name": "RivalStreet " + a.name, "body": "\n".join(legacy),
         "draft": True, "prerelease": False,
     })
     try:
         for abi, path in builds.items():
-            print("رفع Yuno-%s.apk ..." % abi)
-            upload(token, rel["upload_url"], path, "Yuno-%s.apk" % abi, "application/vnd.android.package-archive")
+            print("رفع RivalStreet-%s.apk ..." % abi)
+            upload(token, rel["upload_url"], path, "RivalStreet-%s.apk" % abi, "application/vnd.android.package-archive")
         tmp = "version.json"
         with open(tmp, "w", encoding="utf-8") as f:
             f.write(text)

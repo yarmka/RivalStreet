@@ -223,7 +223,7 @@ const SFX_ALLOWED: Array[String] = ["dry", "bolt", "mag_out", "mag_in", "rocket_
 var _laser_dots: Dictionary = {}   # peer id -> [dot node, last update ms]
 
 
-# ───────────── Yuno S6: ONE shared world (host = authority) ─────────────
+# ───────────── RivalStreet S6: ONE shared world (host = authority) ─────────────
 # The host runs the citizens' AI / HP / death and the traffic; guests only show them (puppets) and send their hits to the host.
 # Every damage / death / spawn is therefore decided exactly once, and everybody sees the same result.
 

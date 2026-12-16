@@ -42,7 +42,7 @@ var _manage_t: float = 0.0
 var _perf: PerformanceManager = null
 var _player_cache := Vector2(INF, INF)
 
-# ---- Yuno S6: shared world. HOST: simulates the traffic around ALL players and sends snapshots; GUEST: puppets only.
+# ---- RivalStreet S6: shared world. HOST: simulates the traffic around ALL players and sends snapshots; GUEST: puppets only.
 const NET_INTERVAL: float = 0.1
 const REMOTE_RING_MIN: float = 70.0     # nobody appears closer than this to ANOTHER player (his camera is unknown)
 var _remote_xz: Array[Vector2] = []
@@ -518,7 +518,7 @@ func _exit_clear(node: int, to_node: int, drv: TrafficDriver, waited: float) -> 
 	return true
 
 
-# ---------------------------------------------------------------- Yuno S6: network
+# ---------------------------------------------------------------- RivalStreet S6: network
 
 ## HOST: every car, ~10x/s. A new car gets its id here; the model index tells the guests which model to build.
 func _host_send() -> void:

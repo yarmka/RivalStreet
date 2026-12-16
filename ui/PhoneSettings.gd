@@ -1,5 +1,5 @@
 extends RefCounted
-## Yuno phone settings store (separate from the game settings). Saved to user://phone_settings.cfg.
+## RivalStreet phone settings store (separate from the game settings). Saved to user://phone_settings.cfg.
 ## Use through:  const PS = preload("res://ui/PhoneSettings.gd")   PS.get_value("wall_dim"),  PS.set_value("clock_24h", true)
 ## Every change calls PhoneSystem.apply_phone_settings() (group "phone_system") so the phone updates live.
 

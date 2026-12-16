@@ -1,6 +1,6 @@
 ================================================================
-تعليمات للذكاء الاصطناعي — مشروع Yuno (Godot 4.7، رندر Mobile، Jolt)
-AI INSTRUCTIONS — Yuno project (Godot 4.7, Mobile renderer)
+تعليمات للذكاء الاصطناعي — مشروع RivalStreet (Godot 4.7، رندر Mobile، Jolt)
+AI INSTRUCTIONS — RivalStreet project (Godot 4.7, Mobile renderer)
 ================================================================
 
 1) هذا المشروع يُرسل لك "كود فقط"
@@ -9,10 +9,10 @@ AI INSTRUCTIONS — Yuno project (Godot 4.7, Mobile renderer)
    - الرد بالعربي.
 
 2) الأصول (Assets) على GitHub
-   الرابط:   https://github.com/yarmka/yuno-assets      (Public، الفرع main)
+   الرابط:   https://github.com/yarmka/rivalstreet-assets      (Public، الفرع main)
    التحميل (zip مباشر):
-     https://codeload.github.com/yarmka/yuno-assets/zip/refs/heads/main
-   أو:  git clone --depth 1 https://github.com/yarmka/yuno-assets.git
+     https://codeload.github.com/yarmka/rivalstreet-assets/zip/refs/heads/main
+   أو:  git clone --depth 1 https://github.com/yarmka/rivalstreet-assets.git
 
    المسارات داخل الريبو هي نفسها مسارات المشروع (res://). افرد محتوى الريبو فوق
    مجلد المشروع فيرجع كامل. (ملف README.md و .github داخل الريبو تجاهلهما.)
@@ -24,7 +24,7 @@ AI INSTRUCTIONS — Yuno project (Godot 4.7, Mobile renderer)
    - التعديل على الريبو: يمديك ترفع أو تغيّر أو تحذف ملفات في مستودع الأصول،
      لكن فقط إذا طلب المستخدم ذلك صراحة. لا ترفع شيء من نفسك.
      * الرفع يكون بتوكن GitHub يعطيك إياه المستخدم في نفس الطلب (لا تطلب توكن بنفسك).
-       الأسهل: GitHub Contents API (PUT على /repos/yarmka/yuno-assets/contents/<المسار>
+       الأسهل: GitHub Contents API (PUT على /repos/yarmka/rivalstreet-assets/contents/<المسار>
        مع sha لو الملف موجود) بدل ما تنزّل الريبو كامل.
      * لا تحفظ التوكن في أي ملف أو ذاكرة، ولا تكتبه في الكود، وانصح المستخدم بحذفه بعد الرفع.
      * بعد الرفع اكتب رابط الـ commit، وارفع فقط الملفات المطلوبة.
@@ -52,7 +52,7 @@ AI INSTRUCTIONS — Yuno project (Godot 4.7, Mobile renderer)
    - لكل ملف اذكر: المسار الكامل في الريبو (نفس مسار res://، مثل assets/stickers/new_flame.png)،
      وهل هو "جديد" أو "استبدال لملف موجود".
    - أعطه للمستخدم كملفات/zip بنفس الهيكل (مجلدات المسارات) عشان يرفعها كما هي
-     على https://github.com/yarmka/yuno-assets بنفس المسار.
+     على https://github.com/yarmka/rivalstreet-assets بنفس المسار.
    - تأكد أن أي كود يشير للملف يستعمل نفس المسار بالضبط (حساس لحالة الأحرف).
    - إذا حذفت ملف أصل، اذكره أيضاً ليحذفه المستخدم من الريبو.
    - إذا ما أضفت أي أصول، اكتب: «لا توجد أصول جديدة للرفع».

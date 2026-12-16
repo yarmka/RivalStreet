@@ -2,7 +2,7 @@ extends Node
 ## نظام التحديثات (أندرويد فقط).
 ## 1) يقرأ version.json من آخر Release في ريبو التحديثات.
 ## 2) يقارن versionCode المثبّت مع السيرفر، ويختار APK حسب معمارية الجهاز (arm64 / arm32).
-## 3) يعرض شاشة التحديث. التحميل عبر خدمة أندرويد أمامية (YunoDownloadService، بدون DownloadManager): أول ما يضغط اللاعب
+## 3) يعرض شاشة التحديث. التحميل عبر خدمة أندرويد أمامية (RivalStreetDownloadService، بدون DownloadManager): أول ما يضغط اللاعب
 ##    "تحديث" تُقفل الشاشة وتكمل اللعبة والتحميل يمشي حتى لو صغّر اللعبة أو قفل الجهاز، مع إشعار فيه شريط التقدم وزر إلغاء.
 ##    التحديث الإجباري يبقى على الشاشة الكاملة لين يخلص التحميل.
 ##    الاستكمال: لو انقطع التحميل أو انقفل التطبيق يبقى الملف الناقص ويكمل من نفس المكان (HTTP Range)، وما يتسمّى APK
@@ -12,12 +12,12 @@ extends Node
 ## الاتصال: أي شبكة (واي فاي / بيانات / إيثرنت / VPN، IPv4 / IPv6 / ثنائي) لفحص السيرفر عبر HTTPRequest، والتحميل عبر خدمة أندرويد،
 ## مع إعادة محاولة ورابط بديل (GitHub API) إذا فشل الرابط الأساسي.
 ## يُنشأ من Boot.gd ويبقى تحت root عشان يكمل مراقبة التحميل بعد دخول اللعبة.
-## على غير أندرويد (أو بدون بلقن YunoUpdater) لا يسوي شي.
+## على غير أندرويد (أو بدون بلقن RivalStreetUpdater) لا يسوي شي.
 
-const REPO := "yarmka/yuno-updates"
+const REPO := "yarmka/rivalstreet-updates"
 const MANIFEST_URL := "https://github.com/" + REPO + "/releases/latest/download/version.json"
-const PLUGIN := "YunoUpdater"
-const APK_NAME := "yuno_update.apk"
+const PLUGIN := "RivalStreetUpdater"
+const APK_NAME := "rivalstreet_update.apk"
 const STATE_PATH := "user://update_state.json"
 const API_URL := "https://api.github.com/repos/" + REPO + "/releases/latest"   # بديل إذا فشل الرابط الأساسي
 const CHECK_TIMEOUT := 6.0   # مهلة كل محاولة فحص عند بداية اللعبة (إذا ما في نت نكمل اللعبة عادي)
@@ -47,7 +47,7 @@ func _ready() -> void:
 	if OS.get_name() == "Android" and Engine.has_singleton(PLUGIN):
 		_p = Engine.get_singleton(PLUGIN)
 	elif OS.get_name() == "Android":
-		print_verbose("UpdateManager: YunoUpdater plugin not in this build (updates disabled).")
+		print_verbose("UpdateManager: RivalStreetUpdater plugin not in this build (updates disabled).")
 
 
 ## الفحص التلقائي عند بداية اللعبة. يرجع عندما تكمل اللعبة (لا يرجع أبداً في التحديث الإجباري قبل ما يثبّت اللاعب).
@@ -171,7 +171,7 @@ func _get_json(url: String, timeout: float) -> Dictionary:
 	http.max_redirects = 8
 	http.accept_gzip = true
 	add_child(http)
-	var err := http.request(url, PackedStringArray(["Cache-Control: no-cache", "Accept: application/json", "User-Agent: YunoGame"]))
+	var err := http.request(url, PackedStringArray(["Cache-Control: no-cache", "Accept: application/json", "User-Agent: RivalStreetGame"]))
 	if err != OK:
 		http.queue_free()
 		return {}
@@ -360,7 +360,7 @@ func _start_download(info: Dictionary) -> bool:
 		return false
 	if FileAccess.file_exists(path):
 		DirAccess.remove_absolute(path)
-	var err := str(_p.call("start_download", str(info.get("url", "")), "Yuno " + str(info.get("name", "")) + " - تحديث اللعبة", APK_NAME, int(info.get("size", 0)), str(info.get("sha", ""))))
+	var err := str(_p.call("start_download", str(info.get("url", "")), "RivalStreet " + str(info.get("name", "")) + " - تحديث اللعبة", APK_NAME, int(info.get("size", 0)), str(info.get("sha", ""))))
 	return err == ""
 
 

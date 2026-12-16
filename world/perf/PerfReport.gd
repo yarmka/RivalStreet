@@ -3,7 +3,7 @@ extends "res://world/perf/PerfRecord.gd"
 
 func build_report() -> String:
 	var o: PackedStringArray = PackedStringArray()
-	o.append_array(_header_lines("Yuno performance log"))
+	o.append_array(_header_lines("RivalStreet performance log"))
 	o.append("")
 	o.append_array(_summary())
 	if not _iso_lines.is_empty():
@@ -117,7 +117,7 @@ func _say(msg: String) -> void:
 
 
 func _file_name() -> String:
-	return "yuno_perf_%s.txt" % Time.get_datetime_string_from_system().replace(":", "-").replace("T", "_")
+	return "rivalstreet_perf_%s.txt" % Time.get_datetime_string_from_system().replace(":", "-").replace("T", "_")
 
 
 func _write(path: String, text: String) -> bool:

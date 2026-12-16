@@ -1,5 +1,5 @@
 extends RefCounted
-## بيانات سيارة: m5 (سيدان رياضية، vehicles/sedan_m5/sedan_m5.glb — مجهزة لـ Yuno: أمتار، محور العجلات X، Rim_FL.. / Brake_FL..، كل القطع نودات مستقلة)
+## بيانات سيارة: m5 (سيدان رياضية، vehicles/sedan_m5/sedan_m5.glb — مجهزة لـ RivalStreet: أمتار، محور العجلات X، Rim_FL.. / Brake_FL..، كل القطع نودات مستقلة)
 
 const SIZE_MULT := preload("res://vehicles/cars/CarUnits.gd").SIZE_MULT
 const REAR_DZ := preload("res://vehicles/cars/CarUnits.gd").REAR_DZ

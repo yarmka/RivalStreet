@@ -61,7 +61,7 @@ const AIM_RADIUS: float = 1.6         # + 0.01 m per metre: how far the aim ray 
 const SIGHT_RANGE: float = 35.0       # surrendering: the player is "seen" within this distance ...
 const SIGHT_FOV_HALF_DEG: float = 120.0   # ... and inside this half angle in front of the citizen ...
 const LOST_TIME: float = 0.8          # ... and the player must be gone this long before the waiting starts
-const FLEE_SAFE_DIST: float = 100.0     # Yuno S6: keeps running until this far (m) from the threat
+const FLEE_SAFE_DIST: float = 100.0     # RivalStreet S6: keeps running until this far (m) from the threat
 const FLEE_MAX_TIME: float = 150.0      # safety net: calms down after this long even if 200 m was not reached
 const FLEE_STALL_TIME: float = 30.0     # no farther point reachable for this long (the end of the map): calms down
 const HOP_RADIUS: float = 28.0          # how far (m) a fleeing citizen looks for another route to run to
@@ -196,7 +196,7 @@ const KNOCK_MIN := 3.5
 const KNOCK_MAX := 6.0
 var _recent_speed: float = 0.0
 
-# ---- Yuno S6: shared world. The HOST runs the AI / HP / death of every citizen; on the other players' games a citizen is a PUPPET:
+# ---- RivalStreet S6: shared world. The HOST runs the AI / HP / death of every citizen; on the other players' games a citizen is a PUPPET:
 # it only follows the host's snapshots (position, speed, gait, reaction) and plays the host's hit / death events. Damage is never computed twice.
 var net_id: int = 0                   # the host's id of this citizen (0 = offline)
 var puppet: bool = false

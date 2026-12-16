@@ -1,7 +1,7 @@
 @tool
 extends EditorPlugin
 
-const ExportPlugin = preload("res://addons/yuno_updater/export_plugin.gd")
+const ExportPlugin = preload("res://addons/rivalstreet_updater/export_plugin.gd")
 
 var _export: EditorExportPlugin
 

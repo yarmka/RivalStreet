@@ -464,7 +464,7 @@ static func explode(root: Node, pos: Vector3, normal: Vector3, world_damage: boo
 	_sound(root, pos)
 	_local_player(root, pos)
 	_world(root, pos, world_damage)
-	NpcWorld.report_danger(pos, 160.0, false)   # Yuno S5: citizens flee from the blast
+	NpcWorld.report_danger(pos, 160.0, false)   # RivalStreet S5: citizens flee from the blast
 	_citizens(root, pos, shooter)
 	_vehicles(root, pos, shooter)
 

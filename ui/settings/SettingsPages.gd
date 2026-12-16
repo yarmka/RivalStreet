@@ -195,7 +195,7 @@ func _build_game_page() -> Control:
 	_build_update_section(box)
 	_section(box, "حول")
 	var a := _card(box)
-	var info := UI.label("Yuno\nGodot 4.7 — الإعدادات تحفظ تلقائياً في user://game_settings.cfg", 18, UI.MUTED)
+	var info := UI.label("RivalStreet\nGodot 4.7 — الإعدادات تحفظ تلقائياً في user://game_settings.cfg", 18, UI.MUTED)
 	info.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	info.custom_minimum_size = Vector2(0, 80)
 	a.add_child(info)
@@ -203,7 +203,7 @@ func _build_game_page() -> Control:
 	return pg[0]
 
 
-## تبويب "الأخطاء": كل أخطاء وتحذيرات اللعبة (boot/ErrorLog.gd). زر الحفظ يكتب الملف "logs yuno.txt" في التنزيلات.
+## تبويب "الأخطاء": كل أخطاء وتحذيرات اللعبة (boot/ErrorLog.gd). زر الحفظ يكتب الملف "logs rivalstreet.txt" في التنزيلات.
 func _build_errors_page() -> Control:
 	var pg := _make_page()
 	var box: VBoxContainer = pg[1]
@@ -219,7 +219,7 @@ func _build_errors_page() -> Control:
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 10)
 	row.custom_minimum_size = Vector2(0, 66)
-	var b_save := UI.button("حفظ السجل (logs yuno)", UI.ACCENT, 20, 54)
+	var b_save := UI.button("حفظ السجل (logs rivalstreet)", UI.ACCENT, 20, 54)
 	b_save.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	b_save.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	var b_clear := UI.button("مسح", UI.SURFACE_3, 20, 54)

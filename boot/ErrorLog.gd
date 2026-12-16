@@ -2,29 +2,29 @@ class_name ErrorLog
 extends Logger
 ## Catches EVERY error and warning of the game (script errors, engine errors, shader errors, push_error, push_warning) from the moment
 ## the game starts (Boot calls ErrorLog.install() first thing). Shown in Settings > "الأخطاء"; the button there saves the whole log to
-## Downloads as "logs yuno.txt".
-##   * EVERY occurrence is written, literally and in order, to user://yuno_errors.log at once (flushed, with its backtrace): nothing is
+## Downloads as "logs rivalstreet.txt".
+##   * EVERY occurrence is written, literally and in order, to user://rivalstreet_errors.log at once (flushed, with its backtrace): nothing is
 ##     merged or dropped in the saved file. Only the on-screen list / the summary merge identical entries (count);
-##   * after a crash the log is not lost: the next launch keeps it as user://yuno_errors_prev.log and the saved report adds it
+##   * after a crash the log is not lost: the next launch keeps it as user://rivalstreet_errors_prev.log and the saved report adds it
 ##     whole as "الجلسة السابقة";
 ##   * thread safe (the engine can report an error from any thread).
 
-const CUR_PATH := "user://yuno_errors.log"
-const PREV_PATH := "user://yuno_errors_prev.log"
-const OUT_NAME := "logs yuno.txt"
+const CUR_PATH := "user://rivalstreet_errors.log"
+const PREV_PATH := "user://rivalstreet_errors_prev.log"
+const OUT_NAME := "logs rivalstreet.txt"
 const MAX_ENTRIES: int = 3000
 const MAX_FILE_BYTES: int = 200 * 1024 * 1024   # only a safety stop for the disk (an error every frame for hours)
 
 static var instance: ErrorLog = null
 static var had_prev: bool = false          # a log of a previous session exists (the game was closed / crashed)
 static var _auto_done: bool = false
-const CRASH_NAME := "logs yuno crash.txt"
-const LIVE_NAME := "logs yuno live.txt"
+const CRASH_NAME := "logs rivalstreet crash.txt"
+const LIVE_NAME := "logs rivalstreet live.txt"
 const LIVE_TAIL_BYTES: int = 400 * 1024   # the live file = header + the last 400 KB of the session (small, written often)
 static var _live_seq: int = -1
 static var _live_perm: bool = false
-const HB_PATH := "user://yuno_hb.log"
-const HB_PREV := "user://yuno_hb_prev.log"
+const HB_PATH := "user://rivalstreet_hb.log"
+const HB_PREV := "user://rivalstreet_hb_prev.log"
 var _wd: Thread = null
 var _wd_stop: bool = false
 
@@ -285,7 +285,7 @@ static func clear() -> void:
 static func build_header() -> String:
 	var l: ErrorLog = instance
 	var o: PackedStringArray = PackedStringArray()
-	o.append("logs yuno - سجل أخطاء وتحذيرات لعبة Yuno (كل شيء حرفياً بالترتيب الزمني)")
+	o.append("logs rivalstreet - سجل أخطاء وتحذيرات لعبة RivalStreet (كل شيء حرفياً بالترتيب الزمني)")
 	o.append("وقت الحفظ: " + Time.get_datetime_string_from_system())
 	o.append("%s | %s | Godot %s | %s" % [OS.get_name(), OS.get_model_name(), Engine.get_version_info().get("string", "?"), _adapter()])
 	o.append("مدة تشغيل اللعبة: " + _fmt_time(float(Time.get_ticks_msec()) / 1000.0))
@@ -382,7 +382,7 @@ static func _prev_summary() -> String:
 
 
 ## No button needed: at the next launch the previous session's log (where a crash shows) is written by itself to Downloads / Documents
-## as "logs yuno crash.txt" (and to the game's own folder). Boot calls it at start and again a few seconds later (the Android storage
+## as "logs rivalstreet crash.txt" (and to the game's own folder). Boot calls it at start and again a few seconds later (the Android storage
 ## permission is answered asynchronously). Returns true once it was written to a place the person can reach.
 static func auto_save_previous() -> bool:
 	if _auto_done or not had_prev or not FileAccess.file_exists(PREV_PATH):
@@ -407,7 +407,7 @@ static func _write_prev(path: String) -> bool:
 	var out := FileAccess.open(path, FileAccess.WRITE)
 	if out == null:
 		return false
-	out.store_string("logs yuno crash - الجلسة السابقة (إذا اللعبة كرشت، السبب غالباً في آخرها)\n")
+	out.store_string("logs rivalstreet crash - الجلسة السابقة (إذا اللعبة كرشت، السبب غالباً في آخرها)\n")
 	out.store_string("المحفوظ: " + Time.get_datetime_string_from_system() + "\n")
 	out.store_string("%s | %s | Godot %s | %s\n\n" % [OS.get_name(), OS.get_model_name(), Engine.get_version_info().get("string", "?"), _adapter()])
 	out.store_string(_prev_summary() + "\n\n")
@@ -417,7 +417,7 @@ static func _write_prev(path: String) -> bool:
 	return FileAccess.file_exists(path)
 
 
-## Live save: called every ~20 s by GameMonitor. Writes "logs yuno live.txt" to Downloads (else Documents) ONLY when something new was logged
+## Live save: called every ~20 s by GameMonitor. Writes "logs rivalstreet live.txt" to Downloads (else Documents) ONLY when something new was logged
 ## since the last live save: the file is always current, so even a crash / kill leaves an up-to-date report. Header + last 400 KB of the session.
 static func save_live() -> bool:
 	var l: ErrorLog = instance
@@ -458,7 +458,7 @@ static func save_live() -> bool:
 	return wrote
 
 
-## Saves "logs yuno.txt" in Downloads (else Documents), always a copy in the game's own folder. Returns a status text.
+## Saves "logs rivalstreet.txt" in Downloads (else Documents), always a copy in the game's own folder. Returns a status text.
 static func save_report() -> String:
 	var saved: PackedStringArray = PackedStringArray()
 	if OS.get_name() == "Android":

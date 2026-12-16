@@ -95,7 +95,7 @@ var _has_last: Array[bool] = [false, false, false, false]
 var _puffs: Array[CPUParticles3D] = []   # one emitter per rear tyre
 static var _puff_tex: ImageTexture
 var _time := 0.0
-const FADE_START := 25.0      # Yuno S6: a mark stays fully dark this long, then fades away over FADE_TIME seconds
+const FADE_START := 25.0      # RivalStreet S6: a mark stays fully dark this long, then fades away over FADE_TIME seconds
 const FADE_TIME := 20.0
 const FADE_TICK := 0.5
 var _born := PackedFloat32Array()

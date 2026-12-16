@@ -7,7 +7,7 @@ const REAR_DZ := preload("res://vehicles/cars/CarUnits.gd").REAR_DZ
 # 4 tailpipes (2 each side) measured from the glb: x +-0.574 / +-0.473, y 0.28, mouth 0.111 in front of the rear end
 const PROFILE := {
 	"model": "res://vehicles/dodge_challenger/dodge_challenger_srt.glb", "wheelbase": 2.958 * SIZE_MULT, "length": 5.014 * SIZE_MULT,
-	"half_track": 0.749 * SIZE_MULT, "yaw_fix": 0.0,   # the Challenger glb (prepared for Yuno) has its wheel axles exactly along X
+	"half_track": 0.749 * SIZE_MULT, "yaw_fix": 0.0,   # the Challenger glb (prepared for RivalStreet) has its wheel axles exactly along X
 	"handle": Vector3(0.925, 0.879, -0.461) * SIZE_MULT, "hips": Vector3(0.354, 0.60, -0.26) * SIZE_MULT, "wheel": Vector3(0.37, 0.92, 0.29) * SIZE_MULT,
 	"tyre_r": 0.371 * SIZE_MULT, "wheel_r": 0.371 * SIZE_MULT, "lamp_hy": 0.68, "lamp_ty": 0.84, "awd": false,   # rear-wheel drive; wheel_r = physics tyre radius (bigger tyres than the other cars)
 	"engine_sound": true,

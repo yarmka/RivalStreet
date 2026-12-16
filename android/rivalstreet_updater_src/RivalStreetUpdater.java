@@ -1,4 +1,4 @@
-package com.yuno.updater;
+package com.rivalstreet.updater;
 
 import android.content.ActivityNotFoundException;
 import android.content.Context;
@@ -21,22 +21,22 @@ import org.godotengine.godot.plugin.UsedByGodot;
 import java.io.File;
 
 /**
- * Yuno in-game updater (Godot Android plugin v2, no AAR needed).
- * The download runs in YunoDownloadService (foreground service with a progress notification), so it keeps
+ * RivalStreet in-game updater (Godot Android plugin v2, no AAR needed).
+ * The download runs in RivalStreetDownloadService (foreground service with a progress notification), so it keeps
  * going while the game is in the background. No system DownloadManager.
  * This plugin: reports ABIs / versionCode, gives the APK path, starts / polls / cancels the download,
  * checks the install permission and opens the Android package installer (through a FileProvider).
  */
-public class YunoUpdater extends GodotPlugin {
+public class RivalStreetUpdater extends GodotPlugin {
     private static final String APK_MIME = "application/vnd.android.package-archive";
 
-    public YunoUpdater(Godot godot) {
+    public RivalStreetUpdater(Godot godot) {
         super(godot);
     }
 
     @Override
     public String getPluginName() {
-        return "YunoUpdater";
+        return "RivalStreetUpdater";
     }
 
     private Context ctx() {
@@ -85,16 +85,16 @@ public class YunoUpdater extends GodotPlugin {
             Context c = ctx();
             String path = get_file_path(fileName);
             if (c == null || path.isEmpty()) return "no_ctx";
-            if (YunoDownloadService.status == 1) return "";
+            if (RivalStreetDownloadService.status == 1) return "";
             // set synchronously so the first poll never sees "idle" before the service starts
-            YunoDownloadService.status = 1;
-            YunoDownloadService.downloaded = 0;
-            YunoDownloadService.total = size;
-            YunoDownloadService.speed = 0;
-            YunoDownloadService.cancelRequested = false;
-            YunoDownloadService.verifying = false;
-            YunoDownloadService.error = "";
-            Intent i = new Intent(c, YunoDownloadService.class).setAction(YunoDownloadService.ACTION_START);
+            RivalStreetDownloadService.status = 1;
+            RivalStreetDownloadService.downloaded = 0;
+            RivalStreetDownloadService.total = size;
+            RivalStreetDownloadService.speed = 0;
+            RivalStreetDownloadService.cancelRequested = false;
+            RivalStreetDownloadService.verifying = false;
+            RivalStreetDownloadService.error = "";
+            Intent i = new Intent(c, RivalStreetDownloadService.class).setAction(RivalStreetDownloadService.ACTION_START);
             i.putExtra("url", url);
             i.putExtra("path", path);
             i.putExtra("title", title);
@@ -103,7 +103,7 @@ public class YunoUpdater extends GodotPlugin {
             ContextCompat.startForegroundService(c, i);
             return "";
         } catch (Exception e) {
-            YunoDownloadService.status = 0;
+            RivalStreetDownloadService.status = 0;
             return "err_" + e.getClass().getSimpleName();
         }
     }
@@ -112,21 +112,21 @@ public class YunoUpdater extends GodotPlugin {
     @UsedByGodot
     public Dictionary query_download() {
         Dictionary d = new Dictionary();
-        d.put("status", YunoDownloadService.status);
-        d.put("downloaded", (double) YunoDownloadService.downloaded);
-        d.put("total", (double) YunoDownloadService.total);
-        d.put("speed", YunoDownloadService.speed);
-        d.put("verifying", YunoDownloadService.verifying);
-        d.put("resumed", (double) YunoDownloadService.resumedFrom);
-        d.put("error", YunoDownloadService.error);
+        d.put("status", RivalStreetDownloadService.status);
+        d.put("downloaded", (double) RivalStreetDownloadService.downloaded);
+        d.put("total", (double) RivalStreetDownloadService.total);
+        d.put("speed", RivalStreetDownloadService.speed);
+        d.put("verifying", RivalStreetDownloadService.verifying);
+        d.put("resumed", (double) RivalStreetDownloadService.resumedFrom);
+        d.put("error", RivalStreetDownloadService.error);
         return d;
     }
 
     /** Cancels a running download (the service removes the partial file and its notification). */
     @UsedByGodot
     public void cancel_download() {
-        YunoDownloadService.cancelRequested = true;
-        if (YunoDownloadService.status != 1) YunoDownloadService.status = 0;
+        RivalStreetDownloadService.cancelRequested = true;
+        if (RivalStreetDownloadService.status != 1) RivalStreetDownloadService.status = 0;
     }
 
     /** Size in bytes of a saved partial download (0 if none). The service decides if it can really resume from it. */
@@ -145,7 +145,7 @@ public class YunoUpdater extends GodotPlugin {
     public void delete_partial(String fileName) {
         try {
             String p = get_file_path(fileName);
-            if (p.isEmpty() || YunoDownloadService.status == 1) return;
+            if (p.isEmpty() || RivalStreetDownloadService.status == 1) return;
             new File(p).delete();
             new File(p + ".part").delete();
             new File(p + ".meta").delete();
@@ -159,7 +159,7 @@ public class YunoUpdater extends GodotPlugin {
     public void dismiss_notification() {
         try {
             NotificationManager nm = (NotificationManager) ctx().getSystemService(Context.NOTIFICATION_SERVICE);
-            nm.cancel(YunoDownloadService.NID_DONE);
+            nm.cancel(RivalStreetDownloadService.NID_DONE);
         } catch (Exception e) {
             // ignore
         }
@@ -196,7 +196,7 @@ public class YunoUpdater extends GodotPlugin {
             Context c = ctx();
             File f = new File(get_file_path(fileName));
             if (!f.exists()) return "no_file";
-            Uri uri = FileProvider.getUriForFile(c, c.getPackageName() + ".yunofileprovider", f);
+            Uri uri = FileProvider.getUriForFile(c, c.getPackageName() + ".rivalstreetfileprovider", f);
             Intent i = new Intent(Intent.ACTION_VIEW);
             i.setDataAndType(uri, APK_MIME);
             i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);

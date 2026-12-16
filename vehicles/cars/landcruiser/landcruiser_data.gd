@@ -7,7 +7,7 @@ const REAR_DZ := preload("res://vehicles/cars/CarUnits.gd").REAR_DZ
 # SECTION 7: the glb has NO LicensePlate_* node: rear plate on the lower bumper centre (outer face z -2.667, y 0.43-0.62, glb metres; the glb is centred on the wheel midpoint, ground y 0)
 const PROFILE := {
 	"model": "res://vehicles/land_cruiser/land_cruiser.glb", "wheelbase": 2.867 * SIZE_MULT, "length": 5.072 * SIZE_MULT,
-	"half_track": 0.82 * SIZE_MULT, "yaw_fix": 0.0,   # SECTION 2: the Toyota Land Cruiser LC300 VXR glb (prepared for Yuno: metres, nodes Rim_FL/FR/RL/RR with the origin on the hub, axles along X, front +Z, left +X). Rims x +-0.82, y 0.407, z 1.612 / -1.255 -> wheelbase 2.867 glb m. Every point below = glb metres (the glb is centred on the wheel midpoint, ground at y 0) x SIZE_MULT
+	"half_track": 0.82 * SIZE_MULT, "yaw_fix": 0.0,   # SECTION 2: the Toyota Land Cruiser LC300 VXR glb (prepared for RivalStreet: metres, nodes Rim_FL/FR/RL/RR with the origin on the hub, axles along X, front +Z, left +X). Rims x +-0.82, y 0.407, z 1.612 / -1.255 -> wheelbase 2.867 glb m. Every point below = glb metres (the glb is centred on the wheel midpoint, ground at y 0) x SIZE_MULT
 	"handle": Vector3(0.98, 1.15, -0.10) * SIZE_MULT, "hips": Vector3(0.43, 0.91, -0.16) * SIZE_MULT, "wheel": Vector3(0.43, 1.25, 0.33) * SIZE_MULT,   # handle = the chrome handle of Driver_Door (x 0.97-0.98, y 1.13-1.15, z -0.03..0.18 in glb coords); wheel = centre of the "Steering Wheel" node (0.43 / 1.24 / 0.51); hips = driver seat cushion top (y 0.85, z -0.05..0.43) + pelvis, 0.49 m behind the wheel. CONFIRM with show_markers (red handle, green hips, blue wheel)
 	"tyre_r": 0.4175 * SIZE_MULT, "wheel_r": 0.4175 * SIZE_MULT, "lamp_hy": 1.06, "lamp_ty": 1.17, "lamp_force_y": true, "awd": true, "hub_mats": ["Chrome", "MetalBlack"],   # 4x4: all-wheel drive; tyre + rim are ONE mesh per wheel (Rim_*, radius 0.4175). lamp_force_y: the head / tail lamp nodes also hold low fog lamps / reflectors, so their bbox centre is too low: head lamps y 1.05-1.09, tail lamps y 1.07-1.27 (measured)
 	"engine_sound": true,   # default engine sound (no eng_landcruiser_* recording)
@@ -17,7 +17,7 @@ const PROFILE := {
 	"exh_x": 0.45 * SIZE_MULT, "exh_y": 0.38 * SIZE_MULT, "exh_z": 0.04 * SIZE_MULT, "exh_r": 0.05,   # SECTION 7: the glb has no tailpipes: two stub pipes under the rear bumper (rear end z -2.667 glb m, bumper piece MetalBlack y 0.43-0.62)
 	"plate_rear": Vector3(0.0, 0.567, -2.675), "plate_scale": 0.8}
 
-# Toyota Land Cruiser LC300: the glb (prepared for Yuno) has REAL nodes for the 4 doors, hood, tailgate and both mirrors, so nothing is carved. The bumpers are welded into the body (like the Audi): no bumper part.
+# Toyota Land Cruiser LC300: the glb (prepared for RivalStreet) has REAL nodes for the 4 doors, hood, tailgate and both mirrors, so nothing is carved. The bumpers are welded into the body (like the Audi): no bumper part.
 # The tailgate is hinged at its TOP edge (vertical lid): it is lifted off like the Audi's (kind "door"), not flipped like a boot lid.
 const DAMAGE := {
 	"Driver_Door": {"find": "Driver_Door", "kind": "door", "hole": true, "mass": 40.0, "anchors": [{"n": Vector3(0.5, 0.5, 0.5), "limit": 560.0}]},

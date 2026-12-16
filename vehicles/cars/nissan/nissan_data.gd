@@ -7,7 +7,7 @@ const REAR_DZ := preload("res://vehicles/cars/CarUnits.gd").REAR_DZ
 # the glb has no tailpipes: two stub pipes under the rear bumper
 const PROFILE := {
 	"model": "res://vehicles/nissan_4x4/nissan_4x4.glb", "wheelbase": 2.803 * SIZE_MULT, "length": 5.011 * SIZE_MULT,
-	"half_track": 0.80 * SIZE_MULT, "yaw_fix": 0.0,   # the Nissan glb (prepared for Yuno) has its wheel axles exactly along X
+	"half_track": 0.80 * SIZE_MULT, "yaw_fix": 0.0,   # the Nissan glb (prepared for RivalStreet) has its wheel axles exactly along X
 	"handle": Vector3(0.905, 0.97, -0.03) * SIZE_MULT, "hips": Vector3(0.36, 0.80, 0.02) * SIZE_MULT, "wheel": Vector3(0.36, 1.08, 0.55) * SIZE_MULT,
 	"tyre_r": 0.345 * SIZE_MULT, "wheel_r": 0.345 * SIZE_MULT, "lamp_hy": 0.855, "lamp_ty": 0.91, "awd": true,   # 4x4 pickup: all-wheel drive
 	"engine_sound": true,   # own engine sound (Patrol recording, EngineSfx.prefix); no exhaust effects for this car (see _ready: _exh is not created for the nissan)

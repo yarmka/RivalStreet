@@ -1,4 +1,4 @@
-package com.yuno.updater;
+package com.rivalstreet.updater;
 
 import android.app.Notification;
 import android.app.NotificationChannel;
@@ -34,13 +34,13 @@ import java.util.Locale;
  * the last 64 KB are dropped first so a torn write can never end up inside the file. The final <apk> name is only
  * given after the SHA-256 matches, so a corrupt APK can never be offered for install.
  */
-public class YunoDownloadService extends Service {
-    public static final String ACTION_START = "com.yuno.updater.START";
-    public static final String ACTION_CANCEL = "com.yuno.updater.CANCEL";
+public class RivalStreetDownloadService extends Service {
+    public static final String ACTION_START = "com.rivalstreet.updater.START";
+    public static final String ACTION_CANCEL = "com.rivalstreet.updater.CANCEL";
     public static final int NID_PROGRESS = 7301;
     public static final int NID_DONE = 7302;
-    static final String CH_PROGRESS = "yuno_update_progress";
-    static final String CH_DONE = "yuno_update_done";
+    static final String CH_PROGRESS = "rivalstreet_update_progress";
+    static final String CH_DONE = "rivalstreet_update_done";
 
     /** 0 idle, 1 running, 2 done, 3 failed, 4 cancelled */
     public static volatile int status = 0;
@@ -55,7 +55,7 @@ public class YunoDownloadService extends Service {
 
     private Thread worker;
     private PowerManager.WakeLock wake;
-    private String title = "Yuno";
+    private String title = "RivalStreet";
 
     @Override
     public IBinder onBind(Intent intent) {
@@ -78,7 +78,7 @@ public class YunoDownloadService extends Service {
         final String path = intent.getStringExtra("path");
         final long sizeHint = intent.getLongExtra("size", 0L);
         final String sha = intent.getStringExtra("sha") != null ? intent.getStringExtra("sha").toLowerCase(Locale.US) : "";
-        title = intent.getStringExtra("title") != null ? intent.getStringExtra("title") : "Yuno";
+        title = intent.getStringExtra("title") != null ? intent.getStringExtra("title") : "RivalStreet";
         cancelRequested = false;
         downloaded = 0;
         total = sizeHint;
@@ -96,12 +96,12 @@ public class YunoDownloadService extends Service {
         }
         try {
             PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
-            wake = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "yuno:update");
+            wake = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "rivalstreet:update");
             wake.acquire(40 * 60 * 1000L);
         } catch (Exception e) {
             wake = null;
         }
-        worker = new Thread(() -> run(url, path, sizeHint, sha), "yuno-update-download");
+        worker = new Thread(() -> run(url, path, sizeHint, sha), "rivalstreet-update-download");
         worker.start();
         return START_NOT_STICKY;
     }
@@ -204,7 +204,7 @@ public class YunoDownloadService extends Service {
                     c.setInstanceFollowRedirects(false);
                     c.setConnectTimeout(15000);
                     c.setReadTimeout(30000);
-                    c.setRequestProperty("User-Agent", "YunoGame");
+                    c.setRequestProperty("User-Agent", "RivalStreetGame");
                     c.setRequestProperty("Accept-Encoding", "identity");
                     if (offset > 0) c.setRequestProperty("Range", "bytes=" + offset + "-");
                     code = c.getResponseCode();
@@ -358,7 +358,7 @@ public class YunoDownloadService extends Service {
                 .setPriority(NotificationCompat.PRIORITY_LOW)
                 .setCategory(NotificationCompat.CATEGORY_PROGRESS)
                 .setContentIntent(openAppIntent());
-        Intent ci = new Intent(this, YunoDownloadService.class).setAction(ACTION_CANCEL);
+        Intent ci = new Intent(this, RivalStreetDownloadService.class).setAction(ACTION_CANCEL);
         PendingIntent cancel = PendingIntent.getService(this, 1, ci, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         b.addAction(0, "إلغاء", cancel);
         return b.build();

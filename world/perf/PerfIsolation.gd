@@ -289,7 +289,7 @@ func run_isolation_test() -> void:
 		since_ref += 1
 		ti += 1
 		if done % 10 == 0:
-			_write("user://perf_logs/yuno_fulltest_partial.txt", "\n".join(table))
+			_write("user://perf_logs/rivalstreet_fulltest_partial.txt", "\n".join(table))
 
 	# ---- summary
 	var out: PackedStringArray = PackedStringArray()
@@ -362,7 +362,7 @@ func run_isolation_test() -> void:
 # ---- automatic save of the test result (no dialogs)
 
 func build_test_report() -> String:
-	var o: PackedStringArray = _header_lines("Yuno full performance test")
+	var o: PackedStringArray = _header_lines("RivalStreet full performance test")
 	o.append("")
 	o.append_array(_iso_lines)
 	return "\n".join(o)
@@ -371,7 +371,7 @@ func build_test_report() -> String:
 ## Saves the finished test to Downloads/Documents when allowed, ALWAYS a copy inside the game's user folder, and the text to the clipboard.
 func _auto_save() -> String:
 	var text: String = build_test_report()
-	var fname: String = "yuno_fulltest_%s.txt" % Time.get_datetime_string_from_system().replace(":", "-").replace("T", "_")
+	var fname: String = "rivalstreet_fulltest_%s.txt" % Time.get_datetime_string_from_system().replace(":", "-").replace("T", "_")
 	var saved: PackedStringArray = PackedStringArray()
 	for dir_type in [OS.SYSTEM_DIR_DOWNLOADS, OS.SYSTEM_DIR_DOCUMENTS]:
 		var d: String = OS.get_system_dir(dir_type)

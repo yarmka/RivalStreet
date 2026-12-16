@@ -199,7 +199,7 @@ func _shoot() -> void:
 	else:
 		WeaponSfx.play(self, "m4_shot", -3.0, randf_range(0.96, 1.04))
 	if not _is_puppet:
-		NpcWorld.report_danger(player.global_position, 150.0 if (snp or sg) else 80.0)   # Yuno S5: citizens hear the shot
+		NpcWorld.report_danger(player.global_position, 150.0 if (snp or sg) else 80.0)   # RivalStreet S5: citizens hear the shot
 	player.set("weapon_kick", minf(float(player.get("weapon_kick")) + (1.0 if (snp or sg) else (0.35 if pis else 0.6)), 1.0))
 	# رعشة خفيفة في كل الاتجاهات (تؤثر على النقطة وعلى الطلقة معاً)
 	var s := _ui_scale()

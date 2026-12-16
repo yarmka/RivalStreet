@@ -4,7 +4,7 @@ extends Node
 ## in order, with the time and the game state): hitches, low FPS, memory growth, node / orphan-node growth. When the game lags (and every
 ## REPORT_EVERY s) it also starts PerfCensus: a full count of everything in the game with the real engine timings and the cost split, written
 ## as "[PERF REPORT]". Any system can time itself with GameMonitor.t0() / t1("name", t). It also makes the live save to
-## Downloads ("logs yuno live.txt") every 20 s, only when something new was logged. Boot installs it once (GameMonitor.install(root)).
+## Downloads ("logs rivalstreet live.txt") every 20 s, only when something new was logged. Boot installs it once (GameMonitor.install(root)).
 
 const SAMPLE := 1.0
 const LIVE_EVERY := 60.0

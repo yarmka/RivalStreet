@@ -51,7 +51,7 @@ static func add(p: Vector2, radius: float, id: int) -> void:
 	obs_id.append(id)
 
 
-# ---------------------------------------------------------------- Yuno S5: danger events (gunshots, explosions)
+# ---------------------------------------------------------------- RivalStreet S5: danger events (gunshots, explosions)
 static var danger_pos: Vector3 = Vector3.ZERO
 static var danger_radius: float = 0.0
 static var danger_seq: int = 0                       # grows with every event; each citizen remembers the last one it evaluated

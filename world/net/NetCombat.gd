@@ -18,7 +18,7 @@ func _shot(from: Vector3, to: Vector3) -> void:
 	if not _bucket_ok(_shot_bucket, id, 80.0, 50.0):
 		return   # section 1: nobody can flood everybody with tracers / shot sounds
 	if multiplayer.is_server():
-		NpcWorld.report_danger(from, 80.0, false)   # Yuno S6: the host's citizens hear the other player's shot too
+		NpcWorld.report_danger(from, 80.0, false)   # RivalStreet S6: the host's citizens hear the other player's shot too
 	_later(id, _shot_fx.bind(id, from, to))
 
 

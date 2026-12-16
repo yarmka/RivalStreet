@@ -106,7 +106,7 @@ var _pitch_v: float = 0.0
 var _roll: float = 0.0
 var _roll_v: float = 0.0
 
-# ---- Yuno S6: shared world. The host simulates every traffic car; on the other games it is a puppet that follows the host's snapshots.
+# ---- RivalStreet S6: shared world. The host simulates every traffic car; on the other games it is a puppet that follows the host's snapshots.
 var net_id: int = 0
 var puppet: bool = false
 var _ni := NetInterp.new()           # timestamped host snapshots (drawn ~0.12 s in the past)

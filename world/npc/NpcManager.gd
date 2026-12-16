@@ -55,7 +55,7 @@ var _rng := RandomNumberGenerator.new()
 var _cull_t: float = 0.0
 var _cull_i: int = 0
 
-# ---- Yuno S6: shared world. The HOST owns the citizens (spawn, AI, HP, death) and numbers them; the other players' games build
+# ---- RivalStreet S6: shared world. The HOST owns the citizens (spawn, AI, HP, death) and numbers them; the other players' games build
 # identical PUPPETS from the host's roster and move them with its snapshots. Hits made on a puppet are sent to the host (see NpcActor.apply_hit).
 const SNAP_INTERVAL: float = 0.1         # fallback (the real rate comes from LanNet.net_interval(): 20 / 15 / 10 Hz by the number of guests)
 const ROSTER_INTERVAL: float = 2.0
@@ -568,7 +568,7 @@ func _spawn_hidden(p: Vector2, cam: Camera3D, pl: Node3D) -> bool:
 	return true
 
 
-# ---------------------------------------------------------------- Yuno S6: network
+# ---------------------------------------------------------------- RivalStreet S6: network
 
 ## HOST: snapshot of every living citizen ~10x/s, the full roster every 2 s (and at once after a spawn / death / new player).
 func _host_net_tick(delta: float) -> void:

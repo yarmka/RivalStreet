@@ -97,7 +97,7 @@ static func _page_main(box: VBoxContainer) -> void:
 	col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	col.alignment = BoxContainer.ALIGNMENT_CENTER
 	hr.add_child(col)
-	col.add_child(UI.label("Yuno Phone", int(_d(20)), Color.WHITE, true))
+	col.add_child(UI.label("RivalStreet Phone", int(_d(20)), Color.WHITE, true))
 	col.add_child(UI.label("إعدادات الهاتف مستقلة عن إعدادات اللعبة", int(_d(12)), UI.MUTED))
 	var g := _card(box)
 	_nav(g, "image", Color(0.93, 0.35, 0.50), "الشاشة والخلفية", "تغيير الخلفية، السطوع، التعتيم", "display")
@@ -115,7 +115,7 @@ static func _page_main(box: VBoxContainer) -> void:
 static func _page_display(box: VBoxContainer) -> void:
 	var c := _card(box)
 	_action(c, "image", Color(0.93, 0.35, 0.50), "تغيير الخلفية", "اختر صورة من معرض جهازك", _pick_wallpaper)
-	_action(c, "back", Color(0.58, 0.64, 0.74), "الخلفية الافتراضية", "استرجاع خلفية Yuno الأصلية", func() -> void:
+	_action(c, "back", Color(0.58, 0.64, 0.74), "الخلفية الافتراضية", "استرجاع خلفية RivalStreet الأصلية", func() -> void:
 		PS.reset_wallpaper()
 		_phone.call("_toast", "تمت استعادة الخلفية الافتراضية"))
 	var s := _card(box)
@@ -155,7 +155,7 @@ static func _page_sound(box: VBoxContainer) -> void:
 
 static func _page_about(box: VBoxContainer) -> void:
 	var c := _card(box)
-	_info(c, "الاسم", "Yuno Phone")
+	_info(c, "الاسم", "RivalStreet Phone")
 	_info(c, "الإصدار", "1.0")
 	_info(c, "المحرك", "Godot " + Engine.get_version_info().get("string", "4.7"))
 	var r := _card(box)

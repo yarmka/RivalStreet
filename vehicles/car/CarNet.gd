@@ -237,7 +237,7 @@ func _net_tick(delta: float) -> void:
 	if _rem_buf.has_data():
 		global_transform = _rem_buf.sample()   # between two real packets, 0.1 s in the past: smooth, no rubber-band
 	chassis.global_transform = global_transform
-	chassis.set_meta("net_vel", (global_position - prev_pos) / maxf(delta, 0.0001))   # Yuno S6: a remote car is frozen, so traffic reads its real speed from here
+	chassis.set_meta("net_vel", (global_position - prev_pos) / maxf(delta, 0.0001))   # RivalStreet S6: a remote car is frozen, so traffic reads its real speed from here
 	if _fx != null and _wheel_pts.size() >= 4:   # tyre smoke and skid marks, seen by everybody (after the car was placed: they start under the drawn tyres)
 		var cps: Array = []
 		var nrm: Array = []

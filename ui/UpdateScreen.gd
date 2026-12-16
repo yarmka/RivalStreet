@@ -281,7 +281,7 @@ func show_permission(force: bool) -> void:
 	if not force:
 		items.append(["لاحقاً", "later", false])
 	_aside("مطلوب إذن التثبيت", [], "", items, "تحديث إجباري" if force else "تحديث", force)
-	_status("lock", LAV, "إذن تثبيت التطبيقات", "اسمح لـ Yuno بتثبيت التطبيقات من الإعدادات، ثم ارجع للعبة")
+	_status("lock", LAV, "إذن تثبيت التطبيقات", "اسمح لـ RivalStreet بتثبيت التطبيقات من الإعدادات، ثم ارجع للعبة")
 
 
 func show_error(msg: String, force: bool) -> void:

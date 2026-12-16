@@ -227,7 +227,7 @@ func _fail(reason: String) -> void:
 static func _pw_hash(pw: String) -> String:
 	if pw == "":
 		return ""
-	return ("yuno-room|" + pw).sha256_text()
+	return ("rivalstreet-room|" + pw).sha256_text()
 
 
 ## Optional DTLS (encrypts all room traffic). Off by default: turn NET_DTLS on in NetBase.gd and test on devices first.
@@ -236,7 +236,7 @@ func _dtls_server(peer: ENetMultiplayerPeer) -> bool:
 		return true
 	var crypto := Crypto.new()
 	var key := crypto.generate_rsa(2048)
-	var cert := crypto.generate_self_signed_certificate(key, "CN=yuno-room")
+	var cert := crypto.generate_self_signed_certificate(key, "CN=rivalstreet-room")
 	return peer.host.dtls_server_setup(TLSOptions.server(key, cert)) == OK
 
 

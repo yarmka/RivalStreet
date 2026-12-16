@@ -1,7 +1,7 @@
 extends "res://world/npc/actor/NpcMotion.gd"
 
 
-# ---------------------------------------------------------------- Yuno S6: network puppet
+# ---------------------------------------------------------------- RivalStreet S6: network puppet
 
 ## [net id, x, z, yaw, speed, gait, reaction] of a living citizen (host -> everybody, ~10x/s)
 func net_pack() -> Array:

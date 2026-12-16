@@ -1,5 +1,5 @@
 extends RefCounted
-## Yuno S5: per-citizen personality for the panic reaction, so nobody reacts the same way.
+## RivalStreet S5: per-citizen personality for the panic reaction, so nobody reacts the same way.
 ## Keys: style, delay (s before reacting), hear (hearing radius multiplier), speed (run speed multiplier), stamina (s of full-speed running),
 ## calm (s of the gradual slow-down at the end), scream (scream chance), look (turns toward the sound before running).
 

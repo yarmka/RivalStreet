@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Yuno audio pipeline: raw recordings -> clean, trimmed, loudness-matched, compressed (Ogg Vorbis) game assets.
+"""RivalStreet audio pipeline: raw recordings -> clean, trimmed, loudness-matched, compressed (Ogg Vorbis) game assets.
 
 Everything is done in float32 at the NATIVE sample rate of each recording (no resampling of the finished sound, so no
 quality is lost there); the only lossy step is the final Vorbis encode (quality 6-7 = ~190-230 kbps stereo, transparent).
@@ -10,7 +10,7 @@ import scipy.io.wavfile as wf
 import scipy.signal as sg
 
 RAW = '/home/claude/work/snd_raw/MGC_CRASH_LOG'
-OUT = '/home/claude/work/Yuno/audio'
+OUT = '/home/claude/work/RivalStreet/audio'
 TMP = '/home/claude/work/tmp_wav'
 os.makedirs(TMP, exist_ok=True)
 
@@ -257,7 +257,7 @@ def build_vehicles():
     sr, x = load('صوت بوري سياره.wav')
     x = mono(x)
     xl, f0 = period_loop(x, sr)
-    old = wf.read('/home/claude/work/Yuno/audio/car/horn.wav')
+    old = wf.read('/home/claude/work/RivalStreet/audio/car/horn.wav')
     ox = old[1].astype(np.float32) / 32768.0
     old_rms = float(np.sqrt((ox ** 2).mean()))
     xl = xl * (old_rms / float(np.sqrt((xl ** 2).mean())))        # same loudness as the horn it replaces
@@ -274,7 +274,7 @@ def build_vehicles():
     # --- engine idle (seamless loop), same level as the idle it replaces
     sr, x = load('engine idle sound')
     x = loop_xfade(mono(x), sr, 0.15)
-    oi = wf.read('/home/claude/work/Yuno/audio/car/eng_idle.wav')[1].astype(np.float32) / 32768.0
+    oi = wf.read('/home/claude/work/RivalStreet/audio/car/eng_idle.wav')[1].astype(np.float32) / 32768.0
     x = norm_rms(x, db(np.sqrt((oi ** 2).mean())))
     x = np.clip(x, -0.98, 0.98)
     emit('car/eng_idle.ogg', x, sr, 6, src='engine idle sound', note='seamless loop, loudness matched to the old idle')

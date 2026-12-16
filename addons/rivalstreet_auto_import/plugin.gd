@@ -37,7 +37,7 @@ func _run() -> void:
 		if _patch(f + ".import", f):
 			changed.append(f)
 	if changed.size() > 0:
-		print("Yuno Auto Import: ", changed.size(), " texture(s) set to VRAM compressed + mipmaps, reimporting...")
+		print("RivalStreet Auto Import: ", changed.size(), " texture(s) set to VRAM compressed + mipmaps, reimporting...")
 		fs.reimport_files(changed)
 
 

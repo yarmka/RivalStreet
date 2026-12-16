@@ -149,7 +149,7 @@ func _think_surrender(delta: float) -> void:
 		_end_reaction(0.0)
 
 
-# ---------------------------------------------------------------- panic and flight (Yuno S5)
+# ---------------------------------------------------------------- panic and flight (RivalStreet S5)
 
 ## Hears a shot / explosion (NpcWorld.report_danger): after the personal reaction delay the citizen runs away from the source.
 func _scan_danger(delta: float) -> void:

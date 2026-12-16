@@ -1,5 +1,5 @@
 extends Node
-## Yuno proximity voice chat.
+## RivalStreet proximity voice chat.
 ## - Mic button (TouchControls "mic") is PUSH-TO-TALK: hold = record, release = the microphone is closed.
 ## - Voice is only sent to players within SEND_RANGE and is heard within HEAR_RANGE (10 m).
 ## - Volume is full close up and fades smoothly towards 0 at HEAR_RANGE.

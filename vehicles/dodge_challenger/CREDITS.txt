@@ -1,6 +1,6 @@
 Dodge Challenger SRT (FREE) by SDC PERFORMANCE
 https://sketchfab.com/3d-models/free-dodge-challenger-srt-38a1fd572beb433fa2d26d8c1070c8fa
 License: CC-BY-4.0 (http://creativecommons.org/licenses/by/4.0/)
-Modified for Yuno: wheels split per corner, driver door separated, simple interior added.
+Modified for RivalStreet: wheels split per corner, driver door separated, simple interior added.
 
-Interior (seats, dashboard, steering wheel) taken from the BMW M4 model already used in Yuno, brand logos removed.
+Interior (seats, dashboard, steering wheel) taken from the BMW M4 model already used in RivalStreet, brand logos removed.

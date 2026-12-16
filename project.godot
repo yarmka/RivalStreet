@@ -10,7 +10,7 @@ config_version=5
 
 [application]
 
-config/name="Yuno"
+config/name="RivalStreet"
 config/version="1.0.0"
 run/main_scene="res://boot/Boot.tscn"
 boot_splash/bg_color=Color(0, 0, 0, 1)
@@ -150,4 +150,4 @@ weather_rain={
 
 [editor_plugins]
 
-enabled=PackedStringArray("res://addons/yuno_auto_import/plugin.cfg", "res://addons/yuno_updater/plugin.cfg")
+enabled=PackedStringArray("res://addons/rivalstreet_auto_import/plugin.cfg", "res://addons/rivalstreet_updater/plugin.cfg")
