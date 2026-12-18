@@ -18,6 +18,7 @@ extends Node
 const FORCE := {"pistol": 55.0, "uzi": 40.0, "m4": 70.0, "akm": 85.0, "sniper": 210.0, "shotgun": 45.0, "rpg": 900.0}   # load per bullet
 const FORCE_DEFAULT := 60.0
 const DECAY := 0.55            # 1/s: how fast the shock load fades (a lone bullet is forgotten in ~2 s)
+const KIND_STRENGTH := {"hood": 1.6, "bar": 2.0}   # per part kind: hood latch and bumpers are weaker so they open / hang in an ordinary crash (the rest keep STRENGTH)
 const STRENGTH := 4.0          # every part holds this many times more load before it breaks (was 2.2: doors / hood / mirrors came off in ordinary crashes)
 const WEAR_SHARE := 0.03       # share of every hit that stays for good (was 0.06: small bumps slowly weakened every part)
 const REACH := 0.22            # model units around a part's box that still count as touching it
@@ -35,7 +36,8 @@ const MAX_DEBRIS := 14
 ## stays as a charred wreck that cannot be driven until it is called again from the phone (CarSystem repairs it then).
 const CAR_HP := 600.0
 const MATV_HP := 6000.0   # the M-ATV (heavier)
-const HOOD_BREAK_SPEED := 22.22   # m/s (80 km/h): a hood whose latch is broken (open) tears off at this speed
+const HOOD_MAX_OPEN := 1.75      # rad (100 deg): how far a hood with a broken latch swings open before it hits its stop
+const HOOD_BREAK_SPEED := 18.0   # m/s (80 km/h): a hood whose latch is broken (open) tears off at this speed
 const BURN_HP := 30.0            # at or below this HP the car is on fire
 const BURN_DRAIN := 3.0          # HP per second while it burns (30 HP = about 10 s to the explosion)
 const HP_PER_FORCE := 0.04       # HP lost per point of bullet FORCE (m4 70 = 2.8 HP, akm 3.4, sniper 8.4, pistol 2.2): about 90 M4 bullets
@@ -52,7 +54,7 @@ const ExplosionFxS = preload("res://weapons/ExplosionFx.gd")
 ## Cars whose bumpers (every part named "*Bumper*") can NEVER break: bullets, crashes and blasts still load them, but their anchors never give way.
 ## Remove a car id from this list to make its bumpers breakable again. (The Nissan keeps its breakable bumper / step.)
 ## The Audi RS6 has no bumper part (its bumper covers are welded into ONE body piece with the fenders and sills, a cut would leave a jagged edge), so it is listed too: if a bumper part is added later it stays attached like the others.
-const UNBREAKABLE_BUMPER_CARS: Array[String] = ["bmw", "supra", "challenger", "audi", "m5", "landcruiser"]
+const UNBREAKABLE_BUMPER_CARS: Array[String] = ["audi"]
 const GROUND_CLEAR := 0.05   # m (model space): the lowest a hanging part may sag
 const DEBRIS_MAX_SPEED := 16.0   # m/s cap for a broken part (no more rockets)
 const DEBRIS_MAX_SPIN := 9.0     # rad/s cap
@@ -69,10 +71,10 @@ const DEBRIS_LIFE := 40.0      # seconds a broken part stays on the ground
 ##          optional tri_min / tri_max (by "comp" only): the pieces are chosen by their centre as usual, but only their triangles whose centre is inside this box are taken
 ##          (the Audi's front + rear door skin is ONE piece: tri_min z cuts the front door out of it)}]  (see prepare())
 const Cars := preload("res://vehicles/cars/CarRegistry.gd")
+const MeshBank = preload("res://boot/MeshBank.gd")   # نتيجة القص تنقرأ مخبوزة بدل ما تنحسب كل تشغيل
 const CFG := {
 	"matv": Cars.MATV.DAMAGE,
 	"landcruiser": Cars.LANDCRUISER.DAMAGE,
-	"camry": Cars.CAMRY.DAMAGE,
 	"nissan": Cars.NISSAN.DAMAGE,
 	"supra": Cars.SUPRA.DAMAGE,
 	"bmw": Cars.BMW.DAMAGE,
@@ -329,6 +331,14 @@ static func _split_mesh(mi: MeshInstance3D, part: Node3D, inv: Transform3D, nb: 
 		if src.surface_get_primitive_type(s) != Mesh.PRIMITIVE_TRIANGLES:
 			return false
 	var xf: Transform3D = inv * mi.global_transform   # mesh space -> model space
+	# المخبوز: نفس الميش + نفس التحويل + نفس القاعدة = نفس النتيجة، فنقرأها جاهزة ونتخطى surface_get_arrays والحساب كله.
+	var bkey: String = MeshBank.hash_of(String(mi.name) + "|" + MeshBank.mesh_sig(src) + "|" + MeshBank.xf_str(xf) + "|" + MeshBank.aabb_str(nb) + "|" + MeshBank.rule_str(r))
+	var hit: Variant = MeshBank.fetch("car_split", bkey)
+	if hit != null:
+		var h: Dictionary = hit
+		if not bool(h.get("took", false)):
+			return false
+		return _assemble_split(mi, part, xf, src, h["take"], h["keep"])
 	var by := String(r.get("by", "tri"))
 	var lo: Vector3 = r.get("min", Vector3(-9, -9, -9))
 	var hi: Vector3 = r.get("max", Vector3(9, 9, 9))
@@ -419,7 +429,7 @@ static func _split_mesh(mi: MeshInstance3D, part: Node3D, inv: Transform3D, nb: 
 				if dbox.has_point(cm):
 					twins[_qkey(cm)] = true
 			for t in tri_n:
-				if mbox.has_point(cents[t]) and not _has_twin(twins, Vector3(2.0 * xc - cents[t].x, cents[t].y, cents[t].z)):
+				if mbox.has_point(cents[t]) and cents[t].z <= float(r.get("max_z", 1e9)) and not _has_twin(twins, Vector3(2.0 * xc - cents[t].x, cents[t].y, cents[t].z)):
 					sel[t] = 1
 		else:   # "tri": the centre of each triangle decides
 			var mnx: float = float(r.get("min_nx", 0.0))   # > 0: only triangles that face sideways (|normal.x| >= this): the side window, not the windscreen
@@ -446,25 +456,40 @@ static func _split_mesh(mi: MeshInstance3D, part: Node3D, inv: Transform3D, nb: 
 		take_idx.append(tk)
 		keep_idx.append(kp)
 	if took == 0:
+		MeshBank.put("car_split", bkey, {"took": false})
 		return false
+	var take_list: Array = []
+	var keep_list: Array = []
+	for s in n_surf:
+		var arrays2: Array = all_arrays[s]
+		var tk2: PackedInt32Array = take_idx[s]
+		var kp2: PackedInt32Array = keep_idx[s]
+		if tk2.size() > 0:
+			take_list.append({"s": s, "a": _compact(arrays2, tk2)})   # ONLY the vertices of the taken triangles (see _compact)
+		if kp2.size() > 0:
+			keep_list.append({"s": s, "a": _compact(arrays2, kp2)})
+	MeshBank.put("car_split", bkey, {"took": true, "take": take_list, "keep": keep_list})
+	return _assemble_split(mi, part, xf, src, take_list, keep_list)
+
+
+## يبني ميش الجزء + ميش الباقي من القوائم الجاهزة (محسوبة حياً أو مخبوزة) ويركّبها. نفس آخر الدالة القديمة بالضبط.
+static func _assemble_split(mi: MeshInstance3D, part: Node3D, xf: Transform3D, src: ArrayMesh, take_list: Array, keep_list: Array) -> bool:
 	var take_mesh := ArrayMesh.new()
 	var keep_mesh := ArrayMesh.new()
 	var take_ov: Array = []
 	var keep_ov: Array = []
-	for s in n_surf:
-		var arrays2: Array = all_arrays[s]
-		var mat: Material = src.surface_get_material(s)
-		var ov: Material = mi.get_surface_override_material(s)
-		var tk2: PackedInt32Array = take_idx[s]
-		var kp2: PackedInt32Array = keep_idx[s]
-		if tk2.size() > 0:
-			take_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, _compact(arrays2, tk2))   # ONLY the vertices of the taken triangles (see _compact)
-			take_mesh.surface_set_material(take_mesh.get_surface_count() - 1, mat)
-			take_ov.append(ov)
-		if kp2.size() > 0:
-			keep_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, _compact(arrays2, kp2))
-			keep_mesh.surface_set_material(keep_mesh.get_surface_count() - 1, mat)
-			keep_ov.append(ov)
+	for e0 in take_list:
+		var e: Dictionary = e0
+		var si: int = int(e["s"])
+		take_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, e["a"])
+		take_mesh.surface_set_material(take_mesh.get_surface_count() - 1, src.surface_get_material(si))
+		take_ov.append(mi.get_surface_override_material(si))
+	for e1 in keep_list:
+		var e2: Dictionary = e1
+		var sj: int = int(e2["s"])
+		keep_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, e2["a"])
+		keep_mesh.surface_set_material(keep_mesh.get_surface_count() - 1, src.surface_get_material(sj))
+		keep_ov.append(mi.get_surface_override_material(sj))
 	var nm := MeshInstance3D.new()
 	nm.name = mi.name
 	nm.mesh = take_mesh
@@ -570,7 +595,7 @@ func _ready() -> void:
 		var anchors: Array = []
 		for a in c["anchors"]:
 			var n: Vector3 = a["n"]
-			var lim := float(a["limit"]) * STRENGTH
+			var lim := float(a["limit"]) * float(KIND_STRENGTH.get(String(c.get("kind", "")), STRENGTH))
 			if car_id in UNBREAKABLE_BUMPER_CARS and String(pname).contains("Bumper"):
 				lim = INF   # unbreakable bumper: the load can never reach the limit
 			anchors.append({"n": n, "pos": from_model * (mbox.position + mbox.size * n), "limit": lim, "load": 0.0, "wear": 0.0,
@@ -632,7 +657,7 @@ func _install_engine() -> void:
 			break
 	if hood.is_empty() or not ResourceLoader.exists(SUPRA_GLB):
 		return
-	var ps := load(SUPRA_GLB) as PackedScene
+	var ps := ResourceTrace.load_res(SUPRA_GLB) as PackedScene
 	if ps == null:
 		return
 	var inst := ps.instantiate() as Node3D
@@ -935,6 +960,8 @@ func _crush_from_forces(poss: PackedVector3Array, forces: PackedFloat32Array, pu
 		for j in range(i + 1, poss.size()):
 			spread = maxf(spread, poss[i].distance_to(poss[j]))
 	_deform(centre, push_dir, energy, clampf(spread + 0.5, 0.9, 2.0))
+	if chassis.is_inside_tree():
+		CrashDebris.burst(chassis.get_tree().current_scene as Node3D, centre, push_dir, dv * 1.6)
 
 
 ## Pushes the dent to the places that read it (the chassis: bounce, physics material).
@@ -1130,8 +1157,18 @@ func _sway_xf() -> Transform3D:
 	if not _sw_on:
 		return Transform3D.IDENTITY
 	var piv := Vector3(_mbox0.get_center().x, _mbox0.position.y + 0.3 * _mbox0.size.y, _mbox0.get_center().z)
-	var b := Basis(Vector3.RIGHT, _sw_p) * Basis(Vector3.BACK, _sw_r)
-	return Transform3D(b, piv - b * piv + Vector3(0.0, _sw_y, 0.0))
+	var sp := _sw_p
+	var sr := _sw_r
+	var sy := _sw_y
+	if car != null and String(car.get("car_id")) == "supra":   # only ~0.12 m under its body: a big visual sway pushed it into the road
+		sp = clampf(sp, -0.008, 0.008)   # about 2 cm at the nose
+		sr = clampf(sr, -0.020, 0.020)
+		sy = clampf(sy, -0.012, 0.030)
+	var b := Basis(Vector3.RIGHT, sp) * Basis(Vector3.BACK, sr)
+	# the heave is in METRES but this transform lives in the MODEL's own units: the Supra model is scaled ~112x, so 0.012 "m" threw its body 1.3 m (bug: the body flew
+	# up / down on every landing and crash). Convert metres to model units.
+	var ms := maxf(_xf0.basis.get_scale().y, 0.0001)
+	return Transform3D(b, piv - b * piv + Vector3(0.0, sy / ms, 0.0))
 
 
 ## A push of the body spring (section 5: a crash / a jump landing hits the shock absorbers): rad/s of pitch (+ nose down) and roll.
@@ -1308,6 +1345,50 @@ func solver_crash(world_pos: Vector3, dir: Vector3, dv: float) -> void:
 		lan.call("send_car_crash", car, dv * HP_PER_MS, PackedVector3Array([world_pos]), dir, PackedFloat32Array([total]))
 
 
+# ───────────── sprung doors ─────────────
+const SPRUNG_AT := 0.45      # share of the door's strength: past it the latch breaks (before the hinges do)
+var _v_prev := Vector3.ZERO
+
+
+## A door with a broken latch: it is thrown open / shut by the car's braking, speed-up and cornering, slams and bounces.
+func _swing_door(p: Dictionary, delta: float) -> void:
+	if chassis == null or car == null or delta <= 0.0:
+		return
+	var v := chassis.linear_velocity
+	if v.length() < 1.5:
+		return   # standing: the door stays where it is (the boarding animations own it)
+	var mbox: AABB = p["mbox"]
+	var s := 1.0 if mbox.get_center().x > 0.0 else -1.0
+	var acc: Vector3 = chassis.global_basis.inverse() * _acc
+	var f := clampf(float(p["ang"]), 0.0, 1.0)
+	var vel := float(p["vel"])
+	# braking (deceleration along +z) throws it shut / open about its front hinge, a turn pushes it out, the air pushes it shut
+	var torque := clampf(-acc.z * 0.22, -4.0, 4.0) + clampf(-acc.x * s * 0.3, -3.0, 3.0) - 0.004 * v.length_squared() * f + randf_range(-0.6, 0.6)
+	vel = (vel + torque * delta) * exp(-0.8 * delta)
+	f += vel * delta
+	if f <= 0.0:
+		f = 0.0
+		vel = absf(vel) * 0.45   # slams and bounces back
+	elif f >= 1.0:
+		f = 1.0
+		vel = -absf(vel) * 0.3
+	p["ang"] = f
+	p["vel"] = vel
+	if String(p["name"]) == "Driver_Door" and car.has_method("set_door"):
+		car.call("set_door", f)
+		return
+	var node: Node3D = p["node"]
+	var rest: Transform3D = p["rest"]
+	var par: Transform3D = (p["to_model"] as Transform3D) * rest.affine_inverse()   # parent space -> model space
+	var hinge := Vector3(lerpf(mbox.position.x, mbox.end.x, 0.5), 0.0, mbox.end.z)
+	var rot := Transform3D(Basis.IDENTITY, hinge) * Transform3D(Basis(Vector3.UP, deg_to_rad(-62.0) * f * s), Vector3.ZERO) * Transform3D(Basis.IDENTITY, -hinge)
+	node.transform = par.affine_inverse() * rot * par * rest
+
+
+var _acc := Vector3.ZERO
+var _smoke: Node3D = null
+
+
 # ───────────── pose (hanging parts) ─────────────
 
 func _process(delta: float) -> void:
@@ -1315,6 +1396,13 @@ func _process(delta: float) -> void:
 	_tick_crumple(delta)
 	_tick_sway(delta)
 	var spd := chassis.linear_velocity.length() if chassis != null else 0.0
+	if chassis != null and delta > 0.0:
+		var vn := chassis.linear_velocity
+		_acc = _acc.lerp(((vn - _v_prev) / delta).limit_length(20.0), minf(1.0, delta * 8.0))
+		_v_prev = vn
+		if _smoke == null and dent[0] > 0.45 and car != null and chassis.has_meta("body_box"):
+			var bb: AABB = chassis.get_meta("body_box")
+			_smoke = CrashDebris.engine_smoke(chassis, Vector3(bb.get_center().x, bb.get_center().y + bb.size.y * 0.1, bb.end.z - 0.5))
 	var fade := exp(-DECAY * delta)
 	for p in _parts:
 		if p["gone"]:
@@ -1328,6 +1416,14 @@ func _process(delta: float) -> void:
 			else:
 				stress = maxf(stress, clampf((float(a["load"]) + float(a["wear"])) / float(a["limit"]), 0.0, 1.0))
 		p["loose"] = move_toward(float(p["loose"]), 1.0 if dead > 0 else 0.0, delta * 2.5)
+		if String(p["kind"]) == "door" and dead == 0 and String(p["name"]).contains("Door"):
+			if stress >= SPRUNG_AT and not p.get("sprung", false):
+				p["sprung"] = true   # the latch gave way: the door stays on its hinges and swings
+				p["ang"] = 0.12
+				p["vel"] = 1.2
+			if p.get("sprung", false):
+				_swing_door(p, delta)
+				continue
 		if dead == 0 and stress < 0.3 and not p["posed"]:
 			continue
 		if String(p["kind"]) == "hood" and not bool((p["cfg"] as Dictionary).get("flip", false)) and spd > HOOD_BREAK_SPEED and (p["anch"] as Array)[0]["dead"] and not (p["anch"] as Array)[1]["dead"]:
@@ -1371,8 +1467,17 @@ func _pose(p: Dictionary, delta: float, spd: float, stress: float) -> void:
 		var dt := minf(delta, 0.033)
 		var vel := float(p["vel"])
 		var ang := float(p["ang"])
+		if not bool(p["posed"]):
+			vel += 3.0   # the other end has just snapped: it whips down
 		vel += ((tgt - ang) * 40.0 - vel * 6.0) * dt   # a small spring + damper: it swings once when the other side snaps, then rests
 		ang += vel * dt
+		if ang > max_ang:
+			ang = max_ang   # it hits the road and bounces
+			vel = -absf(vel) * 0.35
+		elif ang < 0.0:
+			ang = 0.0
+			vel = absf(vel) * 0.3
+		p["scrape"] = ang >= max_ang * 0.97
 		p["vel"] = vel
 		p["ang"] = ang
 		var swing := wob * 0.10 * (1.0 - ang / maxf(max_ang, 0.01) * 0.6)
@@ -1383,7 +1488,24 @@ func _pose(p: Dictionary, delta: float, spd: float, stress: float) -> void:
 		h = anchors[1]["pos"]
 		var ang := stress * 0.05 * sin(float(p["t"]) * 9.0)
 		if anchors[0]["dead"]:
-			ang = 0.15 + 0.55 * loose + clampf(spd * 0.008, 0.0, 0.25) * (0.5 + 0.5 * sin(float(p["t"]) * 3.0))   # a hood with a broken latch lifts a little, it no longer stands up in the wind
+			# a hood with a broken latch is a hinged plate: the wind lifts it, gravity closes it, it bounces off its two stops
+			var hdt := minf(delta, 0.033)
+			var ha := float(p.get("hang", 0.0))
+			var hv := float(p.get("hvel", 0.0))
+			if not bool(p.get("hopen", false)):
+				p["hopen"] = true
+				hv = 1.5 + spd * 0.15   # the crash itself throws it up
+			hv += (spd * spd * 0.03 * (0.4 + 0.6 * loose) - 2.5 * cos(ha) - hv * 1.2) * hdt
+			ha += hv * hdt
+			if ha > HOOD_MAX_OPEN:
+				ha = HOOD_MAX_OPEN
+				hv = -absf(hv) * 0.3
+			elif ha < 0.04:
+				ha = 0.04
+				hv = absf(hv) * 0.25 if absf(hv) > 0.2 else 0.0
+			p["hang"] = ha
+			p["hvel"] = hv
+			ang = ha
 		br = Basis(Vector3(1, 0, 0), ang if bool(p["cfg"].get("flip", false)) else -ang)   # a trunk lid is hinged at the front: it lifts the other way
 	else:   # single: droops about its base with the stress
 		h = anchors[0]["pos"]
@@ -1391,6 +1513,10 @@ func _pose(p: Dictionary, delta: float, spd: float, stress: float) -> void:
 	p["posed"] = true
 	var brl: Basis = bn.inverse() * br * bn   # the turn was worked out in model axes: the same turn in the node's own axes
 	node.transform = rest * Transform3D(Basis.IDENTITY, h) * Transform3D(brl, Vector3.ZERO) * Transform3D(Basis.IDENTITY, -h)
+	if kind == "bar" and bool(p.get("scrape", false)) and spd > 5.0 and Time.get_ticks_msec() - int(p.get("spark_ms", 0)) > 120:
+		p["spark_ms"] = Time.get_ticks_msec()   # a hanging bumper dragging on the road throws sparks
+		var free_a: Dictionary = anchors[0] if anchors[0]["dead"] else anchors[1]
+		CollisionSparks.burst(get_tree().current_scene, node.global_transform * (free_a["pos"] as Vector3), Vector3.UP, 0.5)
 
 
 # ───────────── detach: the part becomes a RigidBody3D ─────────────
@@ -1506,7 +1632,7 @@ func _detach(p: Dictionary, dir: Vector3, force: float) -> void:
 	off.y = maxf(off.y, 0.0) * 0.5 + 0.15
 	var outd: Vector3 = (car.global_transform.basis * off).normalized()
 	var thrown := outd * (2.5 + kick * 0.5) + d * kick * 0.4 + Vector3.UP * (1.0 + kick * 0.15) + Vector3(randf_range(-0.5, 0.5), 0.0, randf_range(-0.5, 0.5))
-	var calm_k := 0.35 if String(p["kind"]) == "hood" else 1.0   # a hood / trunk lid just drops off near the car, it is not thrown far
+	var calm_k := 0.7 if String(p["kind"]) == "hood" else 1.0   # a hood / trunk lid just drops off near the car, it is not thrown far
 	rb.linear_velocity = chassis.linear_velocity + thrown * calm_k
 	# it tumbles around the axis across its way out (like a thrown plank), not randomly around all three axes
 	var spin_axis := outd.cross(Vector3.UP)
@@ -1577,6 +1703,12 @@ func repair() -> void:
 	lost_kg = 0.0
 	lost_moment = Vector3.ZERO
 	gone_n = 0
+	if is_instance_valid(_smoke):
+		_smoke.queue_free()
+	_smoke = null
+	var scr: Node = car.get_node_or_null("ScrapeFx") if car != null else null
+	if scr != null:
+		scr.call("clear")
 	if _deformer != null:
 		_deformer.reset()   # the body mesh is smooth again
 	_restore_shapes()   # ... and the collision shapes are as long as before
@@ -1585,6 +1717,12 @@ func repair() -> void:
 	_crumple_sync()
 	for p in _parts:
 		p["gone"] = false
+		if p.get("sprung", false):
+			p["sprung"] = false
+			if String(p["name"]) == "Driver_Door" and car.has_method("set_door"):
+				car.call("set_door", 0.0)
+			else:
+				(p["node"] as Node3D).transform = p["rest"]
 		p["loose"] = 0.0
 		p["posed"] = false
 		for a in p["anch"]:
@@ -1672,10 +1810,10 @@ func _explode() -> void:
 	_wreck()   # charred before the blast, so the flying parts are charred too
 	var pos: Vector3 = car.global_position + car.global_transform.basis.y * 0.7
 	var root := get_tree().current_scene
-	ExplosionFxS.explode(root, pos, Vector3.UP, true, multiplayer.get_unique_id() if multiplayer.multiplayer_peer != null else 1)
+	ExplosionFxS.explode(root, pos, Vector3.UP, true, multiplayer.get_unique_id() if multiplayer.multiplayer_peer != null else 1, false)   # a car blast: no shock wave
 	var lan = root.get_node_or_null("MainMenu/LanNet") if root != null else null
 	if lan != null and lan.has_method("send_blast"):
-		lan.call("send_blast", pos, Vector3.UP)
+		lan.call("send_blast", pos, Vector3.UP, true)
 	_start_fire(true)
 
 
@@ -1694,6 +1832,7 @@ func _stop_fire() -> void:
 
 ## a loop of particles on the car (flames + smoke + flickering light). big = the wreck, small = a car that only starts to burn.
 func _start_fire(big: bool) -> void:
+	push_warning("BREADCRUMB car: fire start")
 	if car == null or not car.is_inside_tree():
 		return
 	_stop_fire()
@@ -1707,7 +1846,7 @@ func _start_fire(big: bool) -> void:
 	var f := _loop(Vector2(0.9 if big else 0.45, 0.4), flame, 26 if big else 10, 0.8, 0.8, 2.4, 0.6, true, 1.1 if big else 0.6)
 	var sm := _loop(Vector2(0.8, 3.0), smoke, 22 if big else 12, 4.0, 1.5, 3.5, 1.0, false, 1.6 if big else 0.8)
 	_fire_parts = [f, sm]
-	var embers: CPUParticles3D = ExplosionFxS.make_embers(_fire, 0.9 if big else 0.5) if int(load("res://ui/GameSettings.gd").call("get_value", "sky_fx")) >= 1 else null
+	var embers: CPUParticles3D = ExplosionFxS.make_embers(_fire, 0.9 if big else 0.5) if int(preload("res://ui/GameSettings.gd").get_value("sky_fx")) >= 1 else null
 	_fire_light = OmniLight3D.new()
 	_fire_light.light_color = Color(1.0, 0.55, 0.2)
 	_fire_light.omni_range = 9.0 if big else 5.0

@@ -31,7 +31,7 @@ uniform float beach_w = 28.0;          // must match MapBuilder.BEACH_W
 uniform float floor_y = -16.0;         // must match MapBuilder.FLOOR_Y
 
 uniform vec3 shallow_color : source_color = vec3(0.20, 0.68, 0.66);
-uniform vec3 deep_color : source_color = vec3(0.015, 0.19, 0.33);
+uniform vec3 deep_color : source_color = vec3(0.010, 0.120, 0.270);
 uniform vec3 foam_color : source_color = vec3(0.96, 0.98, 1.0);
 uniform vec3 horizon_color : source_color = vec3(0.5, 0.66, 0.88);   // set by MapBuilder from the sky every half second
 uniform float fade_start = 500.0;
@@ -109,7 +109,8 @@ vec2 wave(vec2 p, vec2 k, float amp, float speed, float t, float dist) {
 
 // Slope of the whole swell (low frequency): six crossing wave trains on a slightly warped surface.
 vec2 swell_slope(vec2 p, float t, float dist) {
-	p += 2.2 * vec2(sin(p.y * 0.11 + t * 0.21), cos(p.x * 0.09 - t * 0.17));
+	p += 3.2 * vec2(sin(p.y * 0.11 + t * 0.21), cos(p.x * 0.09 - t * 0.17));
+	p += 1.6 * vec2(sin(p.y * 0.047 - t * 0.13 + 1.3), cos(p.x * 0.041 + t * 0.11 + 0.6));   // slow sweep: crescent-shaped wave fronts
 	vec2 g = vec2(0.0);
 	g += wave(p, vec2(0.31, 0.19), 0.50, 1.10, t, dist);
 	g += wave(p, vec2(-0.23, 0.41), 0.40, 1.35, t, dist);
@@ -269,6 +270,9 @@ void fragment() {
 	float cap_noise = 0.6;
 	if (quality >= 1) {
 		cap_noise = vnoise(p * 1.7 + vec2(t * 0.4, -t * 0.3));
+		// lace: the thin veins of a ridged noise look like the cellular foam of real whitecaps
+		float lace = 1.0 - abs(vnoise(p * 2.9 + vec2(-t * 0.25, t * 0.35)) * 2.0 - 1.0);
+		cap_noise = mix(cap_noise, lace, 0.5);
 	}
 	float caps = smoothstep(cap_lo, cap_lo + 0.075, slope_len) * smoothstep(0.35, 0.75, cap_noise) * whitecaps * (1.0 + foam_boost);
 	caps *= smoothstep(1.5, 5.0, de) * (1.0 - smoothstep(60.0, 260.0, dist));
@@ -291,9 +295,20 @@ void fragment() {
 	float sun_up = smoothstep(-0.05, 0.25, sd.y);
 	float sss = pow(clamp(dot(-v_world, sd) * 0.5 + 0.5, 0.0, 1.0), 3.0) * smoothstep(0.03, 0.14, slope_len) * sun_up;
 	col += sh * sss * 0.35 * (1.0 - foam) * smoothstep(1.0, 6.0, de) * (1.0 - weather_gray * 0.6);
+	// emerald light shining through the thin wave crests (strongest looking toward the sun)
+	float crest_k = smoothstep(0.45, 0.95, rel);
+	float fwd = pow(clamp(dot(-v_world, sd), 0.0, 1.0), 3.0);
+	col += vec3(0.02, 0.20, 0.20) * (0.25 + 0.75 * fwd) * crest_k * sun_up * (1.0 - foam) * (1.0 - weather_gray * 0.6) * smoothstep(1.0, 5.0, de);
 
 	// sky colour mirrored at grazing angles (horizon_color follows the sky: day / dusk / night) + slow colour patches in the deep water
-	vec3 sky_col = mix(horizon_color * 1.05, horizon_color * vec3(0.55, 0.72, 1.1), clamp(ndv * 1.4, 0.0, 1.0));
+	vec3 r_world = reflect(-v_world, n_world);
+	float refl_up = sqrt(clamp(r_world.y, 0.0, 1.0));                      // the higher the mirrored ray looks, the deeper blue the sky
+	float wave_ao = clamp(0.55 + 0.45 * (n_world.y * 0.5 + 0.5), 0.45, 1.0);   // wave troughs and shielded slopes see less skylight
+	vec3 sky_col = mix(horizon_color * 1.05, horizon_color * vec3(0.42, 0.62, 1.15), refl_up) * wave_ao;
+	// the sunrise / sunset band is mirrored in the water, on the sun's side (same twilight curve as DayNightCycle's dusk_k)
+	float dusk_s = exp(-pow((sd.y + 0.02) / 0.15, 2.0));
+	float sun_side = pow(clamp(dot(normalize(r_world.xz + vec2(0.0001)), normalize(sd.xz + vec2(0.0001))) * 0.5 + 0.5, 0.0, 1.0), 3.0);
+	sky_col = mix(sky_col, vec3(1.0, 0.48, 0.20) * wave_ao, clamp(dusk_s * sun_side * (1.0 - refl_up) * 0.70, 0.0, 0.7) * (1.0 - weather_gray * 0.6));
 	col = mix(col, sky_col, clamp(fres * 0.65 * mirror_boost, 0.0, 0.85) * (1.0 - foam) * smoothstep(0.3, 2.0, de));
 	col *= mix(1.0, 0.88 + 0.2 * vnoise(p * 0.012 + vec2(t * 0.01, 0.0)), smoothstep(2.0, 7.0, de));
 
@@ -305,12 +320,13 @@ void fragment() {
 	}
 
 	// ---- sun glitter (weaker under cloud)
-	vec3 r_world = reflect(-v_world, n_world);
 	float rs = max(dot(r_world, sd), 0.0) * step(0.0, r_world.y);
-	float lobe = pow(rs, 160.0) * 0.55 + pow(rs, 1800.0) * 4.0;
+	float far_k = smoothstep(80.0, 700.0, dist);   // far away the glitter lane gets broader and silkier (no shimmer)
+	float lobe = pow(rs, mix(160.0, 70.0, far_k)) * mix(0.55, 0.75, far_k) + pow(rs, mix(1800.0, 420.0, far_k)) * mix(4.0, 2.2, far_k);
 	float spark = 0.55 + 0.45 * vnoise(p * 2.6 + vec2(t * 0.9, t * 0.6));
 	float clear_sky = (1.0 - weather_gray * 0.85) * (below ? 0.0 : 1.0);
-	vec3 glitter = sun_glint_color * lobe * spark * sun_up * glitter_strength * (1.0 - foam) * clear_sky;
+	vec3 glint_c = mix(sun_glint_color, vec3(1.0, 0.50, 0.22), 1.0 - smoothstep(0.02, 0.30, sd.y));   // the glitter path turns orange / red with the low sun
+	vec3 glitter = glint_c * lobe * spark * sun_up * glitter_strength * (1.0 - foam) * clear_sky;
 	alpha = max(alpha, clamp(lobe * 1.5 * sun_up * glitter_strength * clear_sky, 0.0, 1.0));
 
 	// ---- wet film on the sand just behind the water's edge
@@ -326,12 +342,14 @@ void fragment() {
 	SPECULAR = 0.5 + 0.5 * mirror_boost;
 	METALLIC = 0.0;
 
-	// ---- far away: haze, then melt into the horizon colour so the end of the mesh / camera range never shows
+	// ---- far away: only a light haze. The old "melt into the horizon colour" (the water turned opaque beyond fade_start) is removed:
+	// the far sea keeps its own transparency, so there is no solid band at the sea limit and the far trees / land stay visible.
 	float haze = (1.0 - exp(-dist * 0.00045)) * 0.30;
-	float f = smoothstep(fade_start, fade_end, dist);
-	ALBEDO *= (1.0 - f);
-	EMISSION = glitter * (1.0 - f) + horizon_color * (haze * (1.0 - f) * 0.5 + f);
-	ALPHA = mix(alpha, 1.0, f);
+	// far water takes the horizon colour (colour only: ALPHA stays, so far trees / land still show) instead of staying dark blue = black at a distance
+	float far_f = smoothstep(fade_start, fade_end, dist);
+	ALBEDO *= (1.0 - far_f);
+	EMISSION = glitter * (1.0 - far_f) + horizon_color * (haze * (1.0 - far_f) * 0.5 + far_f);
+	ALPHA = alpha;
 	// glitch protection: no NaN / inf colour or alpha leaves this shader
 	ALBEDO = sg_col(ALBEDO, vec3(0.0), 4.0);
 	EMISSION = sg_col(EMISSION, horizon_color, 16.0);
