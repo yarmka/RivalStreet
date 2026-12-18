@@ -326,12 +326,10 @@ void fragment() {
 	SPECULAR = 0.5 + 0.5 * mirror_boost;
 	METALLIC = 0.0;
 
-	// ---- far away: haze, then melt into the horizon colour so the end of the mesh / camera range never shows
+	// ---- far away: only a light haze. The old "melt into the horizon colour" (opaque beyond fade_start) is removed: the far sea keeps its transparency.
 	float haze = (1.0 - exp(-dist * 0.00045)) * 0.30;
-	float f = smoothstep(fade_start, fade_end, dist);
-	ALBEDO *= (1.0 - f);
-	EMISSION = glitter * (1.0 - f) + horizon_color * (haze * (1.0 - f) * 0.5 + f);
-	ALPHA = mix(alpha, 1.0, f);
+	EMISSION = glitter + horizon_color * (haze * 0.5);
+	ALPHA = alpha;
 	// glitch protection: no NaN / inf colour or alpha leaves this shader
 	ALBEDO = sg_col(ALBEDO, vec3(0.0), 4.0);
 	EMISSION = sg_col(EMISSION, horizon_color, 16.0);
