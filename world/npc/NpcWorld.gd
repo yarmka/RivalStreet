@@ -15,6 +15,9 @@ static var obs_pos := PackedVector2Array()
 static var obs_rad := PackedFloat32Array()
 static var obs_id := PackedInt32Array()
 
+static var car_pos := PackedVector2Array()           # moving cars (world x/z) and their velocity, refilled with the obstacles: citizens jump out of the way
+static var car_vel := PackedVector2Array()
+
 static var player_valid: bool = false
 static var player_pos: Vector3 = Vector3.ZERO         # world position of the local player (feet)
 static var player_rid: RID = RID()                    # physics body of the player (line-of-sight rays ignore it)
@@ -40,6 +43,8 @@ static func clear_player() -> void:
 
 
 static func clear() -> void:
+	car_pos.clear()
+	car_vel.clear()
 	obs_pos.clear()
 	obs_rad.clear()
 	obs_id.clear()

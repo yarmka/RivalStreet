@@ -71,7 +71,7 @@ static func stream(surface: String, gait: String, variant: int) -> AudioStream:
 		if REAL_GROUP.has(surface):
 			for ext in [".ogg", ".wav"]:
 				if ResourceLoader.exists(base + ext):
-					res = load(base + ext) as AudioStream
+					res = ResourceTrace.load_res(base + ext) as AudioStream
 					break
 		_cache[key] = res if res != null else _build(surface, gait, variant % VARIANTS)
 	return _cache[key]

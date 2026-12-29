@@ -14,11 +14,11 @@ const BG := Color(0.055, 0.062, 0.08, 1.0)
 const SIDEBAR := Color(0.085, 0.095, 0.12, 1.0)
 
 const TABS: Array[Dictionary] = [
-	{"id": "graphics", "title": "الرسوميات", "icon": "graphics"},
-	{"id": "audio", "title": "الصوت", "icon": "volume"},
-	{"id": "controls", "title": "التحكم", "icon": "touch"},
-	{"id": "game", "title": "اللعبة", "icon": "gear"},
-	{"id": "errors", "title": "الأخطاء", "icon": "warning"},
+	{"id": "graphics", "title": "الرسوميات", "icon": "ref_graphics"},
+	{"id": "audio", "title": "الصوت", "icon": "ref_audio"},
+	{"id": "controls", "title": "التحكم", "icon": "ref_controls"},
+	{"id": "game", "title": "اللعبة", "icon": "ref_game"},
+	{"id": "errors", "title": "الأخطاء", "icon": "ref_errors"},
 ]
 
 var _open: bool = false
@@ -40,7 +40,6 @@ var _reset_button: Button
 var _disabled_3d: bool = false
 var _dev_nodes: Array[Control] = []   # shown only to the player named "yarm" (PP.is_dev): the performance tests
 var _admin_box: VBoxContainer # "المسؤول" section of the game tab: shown only to admins
-var _admin_map_toggle: CheckButton
 var _admin_npc_toggle: CheckButton
 
 # touch layer (the project turns off emulate_mouse_from_touch, so sliders / scrolling get their own touch handling)
@@ -55,8 +54,8 @@ var _t_scroll_from: int = 0
 var _fling: float = 0.0
 var _fling_scroll: ScrollContainer
 var _prev_blocked: bool = false
-var _prev_locked: bool = false
 var _game_locked: bool = false
+var _skip_anim: bool = false   # true while open() picks the first tab: no page transition
 
 # overlays
 var _fps_layer: CanvasLayer

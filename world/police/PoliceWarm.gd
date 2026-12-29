@@ -8,6 +8,11 @@ extends RefCounted
 ## Runs once per session (the parked cops and the held resources survive map changes). vp = WarmUp's hidden viewport (null: no drawing).
 
 const WARM_POS := Vector3(0.0, -700.0, 0.0)
+const LProf = preload("res://boot/LoadProfiler.gd")
+const LoadConfig = preload("res://boot/LoadConfig.gd")
+const WARM_TOTAL: int = 9          # 6 patrol + 8 SWAT: every officer is built on the loading screen
+const WARM_CAP_MS: int = 600000       # شاشة التحميل تعطي الشرطة 6 ثواني بس (كانت 60!). الباقي يكمل بالخلفية بعد ما يفتح الماب
+const BG_GAP_S: float = 2.5          # شرطي واحد كل 0.6 ثانية بالخلفية، وبس لما الفريمات مرتاحة
 
 static var done: bool = false
 static var _hold: Array = []
@@ -16,6 +21,24 @@ static var _hold: Array = []
 static func _frame(host: Node) -> void:
 	if is_instance_valid(host) and host.is_inside_tree():
 		await host.get_tree().process_frame
+
+
+## Leaving the city (forest, FPS map...): the parked cops, the parked cars and the held models are freed; run() builds them again on the way back.
+static func release(host: Node) -> void:
+	if not done:
+		return
+	done = false
+	_hold.clear()
+	for v in PoliceCar._parked:
+		if is_instance_valid(v):
+			v.queue_free()
+	PoliceCar._parked.clear()
+	if host != null and host.is_inside_tree():
+		var w: Node = host.get_tree().get_first_node_in_group("wanted_system")
+		if w != null:
+			for c in w.get_children():
+				if c is PoliceDirector:
+					(c as PoliceDirector).free_parked()
 
 
 static func run(host: Node, vp: Node, _report: Callable = Callable()) -> void:
@@ -31,35 +54,57 @@ static func run(host: Node, vp: Node, _report: Callable = Callable()) -> void:
 	if dir == null:
 		return
 	done = true
+	var t_res := Time.get_ticks_msec()
 	# 1) resources
+	# one resource per step, with the same pause after each (they used to be read all together in one frame)
 	for id in PoliceVehicle.DATA.keys():
-		var r: Resource = load(String((PoliceVehicle.DATA[id] as Dictionary)["model"]))
+		var r: Resource = ResourceTrace.load_res(String((PoliceVehicle.DATA[id] as Dictionary)["model"]))
 		if r != null:
 			_hold.append(r)
-	var heli: Resource = load(PoliceHeli.SCENE)
+		await LoadConfig.pace(host, true)
+	var heli: Resource = ResourceTrace.load_res(PoliceHeli.SCENE)
 	if heli != null:
 		_hold.append(heli)
-	var clip: Resource = load(PoliceCop.CLIP_EXIT)
+	await LoadConfig.pace(host, true)
+	var clip: Resource = ResourceTrace.load_res(PoliceCop.CLIP_EXIT)
 	if clip != null:
 		_hold.append(clip)
+	await LoadConfig.pace(host)
 	PoliceCar._make_siren()
-	await _frame(host)
+	await LoadConfig.pace(host)
+	LProf.rec("police: models+siren", t_res, true)
 	# 2) drawn once in the hidden viewport (cars with their flashing lights, then a SWAT cop with the rifle and the RPG)
 	if vp != null and is_instance_valid(vp):
 		var cars: Array[PoliceCar] = []
 		for id in PoliceVehicle.DATA.keys():
+			if LoadConfig.fast() and cars.size() >= LoadConfig.LOADING_POLICE_CAR_TYPES:
+				break   # LOAD: بس أول نوع يترسم هنا (كان كل الأنواع = 3-5 ثواني)
 			var pc: PoliceCar = PoliceCar.spawn(vp, String(id), WARM_POS + Vector3(0.0, 0.0, -9.0), 0.0, null, 1)
 			if pc == null:
 				continue
 			pc.set_physics_process(false)
 			pc.car.set_physics_process(false)
 			cars.append(pc)
+			await _frame(host)   # each police car type is drawn on its own (not all spawned in the same frame)
+			await LoadConfig.pace(host, true)
+		var t_cars := Time.get_ticks_msec()
+		var soot: MeshInstance3D = PoliceParts.warm_soot(vp, WARM_POS + Vector3(0.0, 0.0, -4.0))
 		await _frame(host)
 		await _frame(host)
+		soot.queue_free()
+		# the explosion cut of every car type is computed now (one per frame), not in the middle of a fight
+		for pc in cars:
+			if is_instance_valid(pc) and pc.car != null and pc.car.car_id != "police_tiger":
+				PoliceParts.prepare(pc.car.car_id, pc.car, pc.car.model, pc.car._box_defs)
+				await LoadConfig.pace(host, true)
+		LProf.rec("police: cars drawn + explosion cut", t_cars, true)
 		for pc in cars:
 			if is_instance_valid(pc):
 				if pc.car != null and is_instance_valid(pc.car):
-					pc.car.queue_free()
+					# not deleted: the car moves out of the hidden viewport (it is freed later) and waits under the map for the first pursuit
+					pc.car.reparent(tree.current_scene, false)
+					if not pc.retire_to_pool():
+						pc.car.queue_free()
 				pc.queue_free()
 		var sw: PoliceCop = PoliceCop.spawn(tree.current_scene, WARM_POS + Vector3(0.0, -1.0, -3.0), 0.0, true)
 		var wc: Node = sw.body.get_node_or_null("Weapons") if sw.body != null else null
@@ -69,12 +114,20 @@ static func run(host: Node, vp: Node, _report: Callable = Callable()) -> void:
 		await _frame(host)
 		if is_instance_valid(sw):
 			sw.queue_free()
-	# 3) the parked patrol cops
+	# 3) the parked cops: ALL of them (patrol + SWAT), one per frame. Nothing is built in the middle of a pursuit any more.
+	# WARM_CAP_MS stops the loop if the phone is too slow (the rest is then built on demand as before); the time is written to the log.
 	var first: bool = true
-	while true:
+	var built: int = 0
+	var t0: int = Time.get_ticks_msec()
+	while Time.get_ticks_msec() - t0 < WARM_CAP_MS:
 		var c: PoliceCop = dir.prewarm_cop()
 		if c == null:
 			break
+		built += 1
+		if LoadConfig.fast() and built > LoadConfig.LOADING_COPS:
+			break   # LOAD: الباقي بالخلفية (_bg_cops)
+		if _report.is_valid():
+			_report.call(0.90 + 0.05 * float(built) / float(WARM_TOTAL), "تجهيز الشرطة %d/%d" % [built, WARM_TOTAL])
 		if first and vp != null and is_instance_valid(vp):
 			first = false
 			c.unpark(WARM_POS + Vector3(0.0, -1.0, -3.0), 0.0)
@@ -82,4 +135,28 @@ static func run(host: Node, vp: Node, _report: Callable = Callable()) -> void:
 			await _frame(host)
 			if is_instance_valid(c):
 				c.park()
-		await _frame(host)
+		await LoadConfig.pace(host, true)
+	LProf.record("police: %d cops parked" % built, Time.get_ticks_msec() - t0, true)
+	push_warning("[WARM] police: %d cops parked in %d ms (cap %d ms)" % [built, Time.get_ticks_msec() - t0, WARM_CAP_MS])
+	if LoadConfig.fast() and built > LoadConfig.LOADING_COPS:
+		_bg_cops(host, dir)   # بدون await: باقي الشرطة ينبني بالخلفية كل BG_GAP_S ثانية
+
+
+## يكمل بناء الشرطة الباقية بعد ما تختفي شاشة التحميل: واحد في كل مرة، فقط على فريم مرتاح.
+static func _bg_cops(host: Node, dir) -> void:
+	var n: int = 0
+	while is_instance_valid(host) and host.is_inside_tree() and dir != null and is_instance_valid(dir):
+		await host.get_tree().create_timer(BG_GAP_S).timeout
+		if not is_instance_valid(host) or not host.is_inside_tree() or not is_instance_valid(dir):
+			return
+		if Engine.get_frames_per_second() < 40.0 or dir._w == null or dir._w.stars > 0:
+			continue   # only while the game runs smoothly and there is no pursuit
+		if dir._staged_busy:
+			continue
+		if not await dir.prewarm_cop_staged():
+			if not dir._staged_busy and (dir._pool.size() >= PoliceDirector.POOL_MAX and dir._pool_swat.size() >= PoliceDirector.SWAT_WARM):
+				break   # everybody is built
+			continue
+		n += 1
+	if n > 0:
+		push_warning("[WARM] police (background): %d more cops parked" % n)

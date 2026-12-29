@@ -76,3 +76,20 @@ func _on_lan_joined(map_path: String) -> void:
 
 func _play_intro() -> void:
 	pass
+
+
+## The test map: only the developer / admin name sees it, everywhere.
+const TEST_MAP := "res://world/maps/Test_Lab.tscn"
+const DEFAULT_MAP := "res://world/maps/Rival_Terrain.tscn"
+
+
+func _map_allowed(path: String) -> bool:
+	return path != TEST_MAP or PP.is_dev()
+
+
+## The name can change while the menu is open: show / hide the test map card.
+func _refresh_map_cards() -> void:
+	if not _map_allowed(_selected_map):
+		_select_map(DEFAULT_MAP)
+	for p in _cards:
+		(_cards[p] as Control).visible = _map_allowed(p)

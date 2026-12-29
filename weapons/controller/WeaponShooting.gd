@@ -125,7 +125,19 @@ func _lan() -> Node:
 	return sc.get_node_or_null("MainMenu/LanNet") if sc != null else null
 
 
+## Something solid between my chest and the muzzle (the barrel is inside / behind a wall). Empty = the barrel is clear.
+func _barrel_hit() -> Dictionary:
+	if _ik == null or _ik.shoulder_mid == Vector3.ZERO:
+		return {}
+	var q := PhysicsRayQueryParameters3D.create(_ik.shoulder_mid, _muzzle())
+	q.collision_mask = 1
+	q.exclude = [player.get_rid()]
+	return player.get_world_3d().direct_space_state.intersect_ray(q)
+
+
 func _shoot() -> void:
+	if _wall_x > WALL_FIRE_BLOCK:
+		return
 	if weapon_id == "rpg":
 		_shoot_rpg()
 		return
@@ -150,8 +162,6 @@ func _shoot() -> void:
 		return
 	WeaponDB.set_ammo(weapon_id, int(am[0]) - 1, int(am[1]))   # FPS team map: the magazine drains too (reload needed), only the reserve is unlimited
 	_sync_ammo()
-	if player != null:   # FPS bots hear the shot (world/maps/FpsBotSense.gd)
-		BotSense.report_noise(player, player.global_position, "shot", BotSense.weapon_radius(weapon_id))
 	if snp:
 		_cycle_kind = "bolt"
 		_cycle_t = 0.0
@@ -205,6 +215,7 @@ func _shoot() -> void:
 	var s := _ui_scale()
 	_shake_t = Vector2.from_angle(randf() * TAU) * randf_range(AIM_SHAKE_MIN, AIM_SHAKE_MAX) * s
 	_gun_kick = 1.0
+	_kick_recoil()
 	if _since_shot > BURST_RESET:
 		_burst_i = 0
 	var rp: float = (SNIPER_RECOIL_PITCH if snp else (SHOTGUN_RECOIL_PITCH if sg else (UZI_RECOIL_PITCH if uz else (AKM_RECOIL_PITCH if ak else (PISTOL_RECOIL_PITCH if pis else RECOIL_PITCH)))))
@@ -228,10 +239,13 @@ func _shoot() -> void:
 	var muzzle := _muzzle()
 	var root := _scene_root()
 	var cam := player.get("camera") as Camera3D
-	_flash_dur = 0.11 if snp else (0.10 if sg else (0.06 if uz else (0.08 if ak else 0.085)))
+	_flash_dur = 0.075 if snp else (0.08 if sg else (0.045 if uz else (0.055 if ak else 0.05)))
 	_flash_t = _flash_dur
 	_flash_scale = randf_range(0.85, 1.2) * _flash_size()
-	_flash_roll = randf() * TAU
+	_flash_roll = 0.0 if (snp or ak) else randf() * TAU   # muzzle-brake jets keep their direction
+	if _flash != null:
+		_flash.call("fire", weapon_id, _flash_dur)
+	BulletFx.muzzle_sparks(root, muzzle, _ik.muzzle_xf().basis * Vector3(0.0, 0.0, -1.0), weapon_id)
 	BulletFx.muzzle_smoke(root, muzzle, _ik.muzzle_xf().basis * Vector3(0.0, 0.0, -1.0))
 	if pis:
 		var mb := _ik.muzzle_xf().basis
@@ -240,14 +254,20 @@ func _shoot() -> void:
 		_eject_i += 1
 		if _eject_i % 2 == 0:   # automatic weapons throw every 2nd casing (fewer nodes, same look)
 			_eject(0.17 if uz else 0.38)
+	# barrel through a wall: the bullet starts at the chest, so it hits that wall instead of appearing behind it
+	var from := muzzle
+	var blk := _barrel_hit()
+	if not blk.is_empty():
+		from = _ik.shoulder_mid
+		target = blk["position"]
 	var lan_s := _lan()
 	if lan_s != null and lan_s.has_method("send_shot"):
 		lan_s.call("send_shot", muzzle, target)
 	# a REAL bullet: it flies from the muzzle to the aimed point at BULLET_SPEED and the shot counts only when it touches something
 	# (it can miss a target that moved / is covered). The other players see a tracer to the same point (send_shot above).
 	var bdir: Vector3 = r["dir"]
-	if muzzle.distance_to(target) > 1.0:
-		bdir = (target - muzzle).normalized()
+	if from.distance_to(target) > 1.0 or not blk.is_empty():
+		bdir = (target - from).normalized()
 	var sdeg := _spread_deg()
 	if sdeg > 0.0 and not sg:
 		bdir = _spread_dir(bdir, sdeg)
@@ -263,7 +283,7 @@ func _shoot() -> void:
 			var ang := randf() * TAU
 			var rad := sqrt(randf()) * deg_to_rad(SHOTGUN_SPREAD_DEG)
 			var pd := (cone * Vector3(sin(rad) * cos(ang), sin(rad) * sin(ang), -cos(rad))).normalized()
-			Bullet.spawn(root, muzzle, pd, player.get_rid(), rng, BulletFx.BULLET_SPEED, _resolve_shot.bind(pd, false, root, lan_s, weapon_id), 0.6, 1, 0)
+			Bullet.spawn(root, from, pd, player.get_rid(), rng, BulletFx.BULLET_SPEED, _resolve_shot.bind(pd, false, root, lan_s, weapon_id), 0.6, 1, 0)
 		return
 	var tr_thin := 1.0
 	var tr_every := 1
@@ -276,7 +296,7 @@ func _shoot() -> void:
 	elif not pis and not snp:
 		tr_thin = 0.8
 		tr_every = 2
-	Bullet.spawn(root, muzzle, bdir, player.get_rid(), rng, BulletFx.BULLET_SPEED, _resolve_shot.bind(r["dir"], snp, root, lan_s, weapon_id), tr_thin, tr_every, (2 if snp else (1 if ak else 0)))
+	Bullet.spawn(root, from, bdir, player.get_rid(), rng, BulletFx.BULLET_SPEED, _resolve_shot.bind(r["dir"], snp, root, lan_s, weapon_id), tr_thin, tr_every, (2 if snp else (1 if ak else 0)))
 
 
 ## The bullet arrived: damage / blood / impact (what used to happen at the moment of the shot).
@@ -293,6 +313,8 @@ func _resolve_shot(hit: Dictionary, sdir: Vector3, snp: bool, root: Node, lan_s:
 	if col == null or not is_instance_valid(col):
 		return   # the target is gone (a citizen that despawned)
 	var n: Vector3 = hit["normal"]
+	if BulletFx.refine_hit(hit, sdir):   # a car: the bullet lands on the visible body (the real mesh), not on the simplified collision shape
+		n = hit["normal"]
 	var dmul: float = _dmg_mul(wid) * _falloff(wid, player.global_position.distance_to(hit["position"])) * float(hit.get("pen_scale", 1.0))
 	if col != null and col.has_method("npc_hit"):
 		# a citizen (world/npc/NpcHitBox.gd): local to this device, so no network message
@@ -308,28 +330,36 @@ func _resolve_shot(hit: Dictionary, sdir: Vector3, snp: bool, root: Node, lan_s:
 		var dmg := float(ZONE_DAMAGE.get(zone, 25.0)) * dmul
 		var bot = col.get("bot_owner")
 		var confirm_now := true   # a remote player confirms the hit himself (net_hit_confirm): the marker waits for him
+		var bot_killed := false
 		if bot != null and is_instance_valid(bot):   # FPS bot (world/maps/FpsBot.gd): the hit is local, no network message
+			var was_alive: bool = bool(bot.get("alive"))
 			bot.call("take_hit", dmg, zone, sdir, self)
+			bot_killed = was_alive and not bool(bot.get("alive"))   # kill confirm: stronger flash + deeper tick (same as a confirmed player kill)
 		else:
 			var lan := _lan()
 			if lan != null and lan.has_method("send_hit"):
 				lan.call("send_hit", int(col.peer_id()), dmg, zone, sdir, wid)
 				confirm_now = false
 		if confirm_now:
-			_hit_flash = 0.22
-			_hit_sound(zone)
+			_hit_flash = 0.5 if bot_killed else 0.22
+			if bot_killed:
+				WeaponSfx.play(self, "hit_head", -7.0, 0.85)
+			else:
+				_hit_sound(zone)
 			if zone == "head":
 				_skull_t = SKULL_TIME   # headshot on a player: broken skull at my crosshair
 		if lan_s != null and lan_s.has_method("send_impact"):
 			lan_s.call("send_impact", hit["position"], sdir, 2)
 		BulletFx.blood(root, hit["position"], sdir)
 		return
+	if col != null and col.has_method("shoot_driver"):
+		col.call("shoot_driver", hit["position"], sdir)   # traffic / police car: a bullet through the driver's seat kills him
 	if col != null and col.has_method("bullet_hit_at"):
 		col.bullet_hit_at(hit["position"], DAMAGE * dmul)   # helicopter: the hit zone decides (cockpit = the pilot dies)
 	elif col != null and col.has_method("take_damage"):
 		col.take_damage(DAMAGE * dmul)
 		if lan_s != null and lan_s.has_method("send_world_damage"):
-			lan_s.call("send_world_damage", col, DAMAGE)
+			lan_s.call("send_world_damage", col, DAMAGE * dmul)
 	if col.has_meta("car_damage"):   # a car with breakable parts: the bullet loads the part it touched (vehicles/CarDamage.gd)
 		var cdm = col.get_meta("car_damage")
 		if cdm != null and is_instance_valid(cdm) and cdm.has_method("bullet_hit"):   # (a traffic car's TrafficCarBreak has no CarDamage methods)
@@ -344,13 +374,15 @@ func _resolve_shot(hit: Dictionary, sdir: Vector3, snp: bool, root: Node, lan_s:
 			cgl.call("bullet_hit", hit["position"], sdir, wid, snp)
 	if lan_s != null and lan_s.has_method("send_impact"):
 		lan_s.call("send_impact", hit["position"], n, 1)
-	BulletFx.impact(root, hit["position"], n, col)   # the collider decides the impact sound: car / metal / other hard surface
+	BulletFx.impact(root, hit["position"], n, col, sdir, hit.get("mesh"))   # the collider decides the material (sparks / splinters / dust / mark) and the sound
 
 
 ## RPG: one rocket per press. Rocket flies from the muzzle towards the aimed point; the back-blast shoves the player back hard.
 func _shoot_rpg() -> void:
 	if _rpg_lock or not equipped or not _aiming or _reloading or (state != S.IDLE and state != S.FIRING):
 		return
+	if not _barrel_hit().is_empty():
+		return   # the tube is inside a wall: a rocket would spawn behind it
 	_rpg_lock = true
 	var am: Array = WeaponDB.ammo("rpg")
 	if int(am[0]) <= 0:
@@ -374,11 +406,15 @@ func _shoot_rpg() -> void:
 	rk.setup(muzzle, dir, player.get_rid(), true)
 	root.add_child(rk)
 	ExplosionFx.launch(root, muzzle, dir)
+	var wanted_rpg: Node = get_tree().get_first_node_in_group("wanted_system")   # by group, NOT by class: a WantedSystem reference here makes a script cycle (police -> WeaponController -> this file)
+	if wanted_rpg != null and wanted_rpg.has_method("report"):
+		wanted_rpg.call("report", "fire_rpg")   # firing an RPG in the city: 3 stars at once
 	var lan_s := _lan()
 	if lan_s != null and lan_s.has_method("send_rocket"):
 		lan_s.call("send_rocket", muzzle, dir)
 	# very hard recoil: launcher kicks, aim jumps up, screen shakes, torso leans back and the whole player is shoved backwards
 	_gun_kick = 1.0
+	_kick_recoil()
 	_recoil_pending += RPG_RECOIL_PITCH
 	player.set("weapon_kick", RPG_BODY_KICK)
 	player.set("_camera_shake_strength", maxf(float(player.get("_camera_shake_strength")), RPG_SCREEN_SHAKE))
@@ -397,6 +433,7 @@ func puppet_rpg_fire() -> void:
 		return
 	_fire_t = 0.0
 	_gun_kick = 1.0
+	_kick_recoil()
 	if _rpg_rocket_node != null:
 		_rpg_rocket_node.visible = false
 		get_tree().create_timer(RPG_RELOAD_TIME).timeout.connect(func():

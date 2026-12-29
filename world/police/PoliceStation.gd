@@ -6,7 +6,7 @@ extends Node3D
 ## Instead the station builds its own small YARD (floor + fence + a gate) on the ENTRANCE side (+X of the station), all SOLID.
 ## The whole thing is kept inside the city slab (MapBuilder.CITY_MIN / CITY_MAX): if it would stick out it is shifted in, and every
 ## spawn spot (cars, cops) is checked to be on the slab, so nobody is ever spawned in the sea.
-## Built by CityDressing (child of it, CityRoot space). Group "police_station": PoliceDirector asks it for spawn spots.
+## Built by world/city2/NewCity.gd (child of CityRoot). Group "police_station": PoliceDirector asks it for spawn spots.
 
 const MapBuilderRef = preload("res://world/MapBuilder.gd")
 
@@ -20,6 +20,7 @@ const FENCE_H: float = 2.2
 const FENCE_T: float = 0.25
 const GATE_W: float = 9.0             # gap in the fence on the -Z side (towards the street)
 const FLOOR_T: float = 0.12
+const FLOOR_TOP: float = 0.04       # m: height of the yard floor's top surface (was 0.12: a 12 cm lip at the gate)
 const SLAB_MARGIN: float = 3.0        # m: everything stays this far from the edge of the city slab
 
 var center := Vector3.ZERO          # global centre of the building footprint (ground level)
@@ -28,7 +29,7 @@ var _yard_x0: float = 0.0             # local x where the yard starts
 
 
 static func build(parent: Node, local_pos: Vector3, yaw_deg: float, with_collision: bool) -> PoliceStation:
-	var ps := load(GLB) as PackedScene
+	var ps := ResourceTrace.load_res(GLB) as PackedScene
 	if ps == null:
 		push_warning("PoliceStation: glb not found: " + GLB)
 		return null
@@ -92,7 +93,7 @@ func _build_yard(solid: bool) -> void:
 	var fence_mat := StandardMaterial3D.new()
 	fence_mat.albedo_color = Color(0.36, 0.38, 0.41)
 	fence_mat.roughness = 0.8
-	_solid_box(yard, Vector3((x0 + x1) * 0.5, FLOOR_T * 0.5, 0.0), Vector3(YARD_LEN, FLOOR_T, zw * 2.0), floor_mat, solid)
+	_solid_box(yard, Vector3((x0 + x1) * 0.5, FLOOR_TOP - FLOOR_T * 0.5, 0.0), Vector3(YARD_LEN, FLOOR_T, zw * 2.0), floor_mat, solid)   # top only 4 cm above the street: no kerb at the gate for cars / tanks / feet
 	# far wall
 	_solid_box(yard, Vector3(x1, FENCE_H * 0.5, 0.0), Vector3(FENCE_T, FENCE_H, zw * 2.0 + FENCE_T), fence_mat, solid)
 	# +Z side: full wall
@@ -142,8 +143,16 @@ func _on_slab(p: Vector3, margin: float = SLAB_MARGIN) -> bool:
 	if cr == null:
 		return true
 	var l: Vector3 = p - cr.global_position
-	return l.x >= MapBuilderRef.CITY_MIN.x + margin and l.x <= MapBuilderRef.CITY_MAX.x - margin \
-			and l.z >= MapBuilderRef.CITY_MIN.y + margin and l.z <= MapBuilderRef.CITY_MAX.y - margin
+	var lim: Rect2 = _slab(cr)
+	return l.x >= lim.position.x + margin and l.x <= lim.end.x - margin \
+			and l.z >= lim.position.y + margin and l.z <= lim.end.y - margin
+
+
+## Usable ground in CityRoot space: the whole island of the new city, else the slab of the old one.
+func _slab(cr: Node3D) -> Rect2:
+	if cr.has_method("is_new_city"):
+		return Rect2(-440.0, -327.0, 880.0, 654.0)
+	return Rect2(MapBuilderRef.CITY_MIN, MapBuilderRef.CITY_MAX - MapBuilderRef.CITY_MIN)
 
 
 ## If the building + yard stick out of the slab (sea), move the whole station inwards by the overflow.
@@ -158,15 +167,16 @@ func _shift_into_slab() -> void:
 			var g: Vector3 = to_global(Vector3(cx, 0.0, cz)) - cr.global_position
 			mn = Vector2(minf(mn.x, g.x), minf(mn.y, g.z))
 			mx = Vector2(maxf(mx.x, g.x), maxf(mx.y, g.z))
+	var lim: Rect2 = _slab(cr)
 	var d := Vector3.ZERO
-	if mn.x < MapBuilderRef.CITY_MIN.x + SLAB_MARGIN:
-		d.x = MapBuilderRef.CITY_MIN.x + SLAB_MARGIN - mn.x
-	elif mx.x > MapBuilderRef.CITY_MAX.x - SLAB_MARGIN:
-		d.x = MapBuilderRef.CITY_MAX.x - SLAB_MARGIN - mx.x
-	if mn.y < MapBuilderRef.CITY_MIN.y + SLAB_MARGIN:
-		d.z = MapBuilderRef.CITY_MIN.y + SLAB_MARGIN - mn.y
-	elif mx.y > MapBuilderRef.CITY_MAX.y - SLAB_MARGIN:
-		d.z = MapBuilderRef.CITY_MAX.y - SLAB_MARGIN - mx.y
+	if mn.x < lim.position.x + SLAB_MARGIN:
+		d.x = lim.position.x + SLAB_MARGIN - mn.x
+	elif mx.x > lim.end.x - SLAB_MARGIN:
+		d.x = lim.end.x - SLAB_MARGIN - mx.x
+	if mn.y < lim.position.y + SLAB_MARGIN:
+		d.z = lim.position.y + SLAB_MARGIN - mn.y
+	elif mx.y > lim.end.y - SLAB_MARGIN:
+		d.z = lim.end.y - SLAB_MARGIN - mx.y
 	if d != Vector3.ZERO:
 		global_position += d
 		push_warning("PoliceStation: moved %s m to stay on the city slab" % str(d))

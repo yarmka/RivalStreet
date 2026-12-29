@@ -147,6 +147,9 @@ func _process(delta: float) -> void:
 		for n in get_tree().get_nodes_in_group(g):
 			var b := n as Node3D
 			if b != null and is_instance_valid(b) and b.is_inside_tree():
+				if b.has_meta("parked"):   # parked under the map on purpose (TrafficManager): not a glitch; the jump back to the street is not judged either
+					_good.erase(b.get_instance_id())
+					continue
 				_check_body(b, wb, now)
 	# the local player: only the impossible (NaN / inf / thousands of metres away) is repaired; the other maps (forest, mine) are outside the city bounds
 	var pl: Node = get_tree().get_first_node_in_group("player")
@@ -222,6 +225,37 @@ func _check_shader_globals() -> void:
 			RenderingServer.global_shader_parameter_set(StringName(gname), fixed)
 
 
+## Names of the float / vector / colour uniforms of a shader. get_shader_uniform_list forces a GPU sync on every call, so the answer is kept
+## per shader code (memory) and baked in MeshBank (next runs): a shader is asked once, not once per material.
+const GgBank = preload("res://boot/MeshBank.gd")
+static var _uni_cache: Dictionary = {}   # md5 of the shader code -> PackedStringArray
+
+
+static func _float_uniforms(sh: Shader) -> PackedStringArray:
+	var key: String = sh.code.md5_text()
+	if sh.code == "":   # no code text (e.g. a VisualShader): never share an answer between shaders, ask live
+		var live := PackedStringArray()
+		for u0 in sh.get_shader_uniform_list():
+			var t0: int = int(u0.get("type", 0))
+			if t0 == TYPE_FLOAT or t0 == TYPE_VECTOR2 or t0 == TYPE_VECTOR3 or t0 == TYPE_VECTOR4 or t0 == TYPE_COLOR:
+				live.append(String(u0.get("name", "")))
+		return live
+	if _uni_cache.has(key):
+		return _uni_cache[key]
+	var hit: Variant = GgBank.fetch("glitch_uniforms", key)
+	if hit != null:
+		_uni_cache[key] = (hit as Dictionary).get("n", PackedStringArray())
+		return _uni_cache[key]
+	var names := PackedStringArray()
+	for u in sh.get_shader_uniform_list():
+		var t: int = int(u.get("type", 0))
+		if t == TYPE_FLOAT or t == TYPE_VECTOR2 or t == TYPE_VECTOR3 or t == TYPE_VECTOR4 or t == TYPE_COLOR:
+			names.append(String(u.get("name", "")))
+	_uni_cache[key] = names
+	GgBank.put("glitch_uniforms", key, {"n": names})
+	return names
+
+
 ## Scans the ShaderMaterials of one mesh (override + every surface) once: a non-finite float / vector / colour uniform
 ## is reset to the shader default (set_shader_parameter(name, null) removes the override).
 func _scan_materials(g: GeometryInstance3D) -> void:
@@ -239,11 +273,8 @@ func _scan_materials(g: GeometryInstance3D) -> void:
 		if _mats_done.has(mid):
 			continue
 		_mats_done[mid] = true
-		for u in sm.shader.get_shader_uniform_list():
-			var t: int = int(u.get("type", 0))
-			if t != TYPE_FLOAT and t != TYPE_VECTOR2 and t != TYPE_VECTOR3 and t != TYPE_VECTOR4 and t != TYPE_COLOR:
-				continue
-			var uname: StringName = StringName(u.get("name", ""))
+		for un in _float_uniforms(sm.shader):
+			var uname: StringName = StringName(un)
 			var val: Variant = sm.get_shader_parameter(uname)
 			var ok: bool = true
 			if val is float:

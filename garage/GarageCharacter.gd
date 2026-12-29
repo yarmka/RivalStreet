@@ -40,7 +40,7 @@ func refresh() -> void:
 
 
 func _spawn_model() -> void:
-	var scene := load(MODEL_PATH) as PackedScene
+	var scene := ResourceTrace.load_res(MODEL_PATH) as PackedScene
 	if scene == null:
 		push_error("GarageCharacter: ما لقيت المجسم: " + MODEL_PATH)
 		return

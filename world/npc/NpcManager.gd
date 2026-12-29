@@ -17,8 +17,12 @@ class_name NpcManager
 ##    SPAWN_MIN_DISTANCE away, outside the camera's view (frustum, 3 heights) and, inside a wide cone in front of the camera, only behind a wall.
 ##    If no such point exists the spawn simply waits (retries twice a second) - it never spawns in view. The first spawns follow the same rule.
 
+const Prefetch = preload("res://boot/Prefetch.gd")
+const ParkedCarsScript = preload("res://world/city2/ParkedCars.gd")   # parked cars along the kerbs, see ParkedCars.gd
+const CrowdFieldScript = preload("res://world/npc/CrowdField.gd")   # background walkers: one MultiMesh, see CrowdField.gd
+const CrowdPromoterScript = preload("res://world/npc/CrowdPromoter.gd")   # turns walkers into real citizens near the player / when shot
 const MIN_ROUTE_LENGTH: float = 40.0
-const TARGET_COUNT: int = 22              # citizens alive at once (one per route, models repeat beyond the 14 in the catalog)
+const TARGET_COUNT: int = 14              # citizens alive at once (one per route)
 const MIN_SPAWN_DISTANCE: float = 45.0   # nobody appears closer than this to the player (and never inside the camera's view)
 const SPAWN_CONE_DEG: float = 70.0       # inside this half angle in front of the camera a spawn point must be behind a wall
 const SPAWN_TRIES: int = 40
@@ -54,6 +58,10 @@ var _respawn_q: Array[float] = []         # seconds until the next replacement c
 var _rng := RandomNumberGenerator.new()
 var _cull_t: float = 0.0
 var _cull_i: int = 0
+var _crowd: Node3D = null
+var _car_last: Dictionary = {}            # car instance id -> [x/z, time]: speed of the cars from two refills (NpcWorld.car_vel)
+var _promo: Node = null                   # CrowdPromoter (lives and dies with the crowd)
+var _parked: Node3D = null
 
 # ---- RivalStreet S6: shared world. The HOST owns the citizens (spawn, AI, HP, death) and numbers them; the other players' games build
 # identical PUPPETS from the host's roster and move them with its snapshots. Hits made on a puppet are sent to the host (see NpcActor.apply_hit).
@@ -71,19 +79,38 @@ var _lan_cache: Node = null
 var _was_client: bool = false
 var _admin_cache: Node = null
 var _was_off: bool = false
+const SPARE_MAX: int = 4                  # citizens built ahead and parked UNDER the map: a replacement takes one of them (nothing is built then)
+const SPARE_PARK := Vector3(0.0, -650.0, 0.0)
+const SPARE_EVERY_S: float = 3.0
+var _spares: Array[NpcActor] = []
+var _spare_t: float = 0.0
 
 
 ## Admin switch (world/AdminState.gd): true = all NPCs are stopped and removed, for every player.
 func _npcs_off() -> bool:
 	if _admin_cache == null or not is_instance_valid(_admin_cache):
 		_admin_cache = get_tree().get_first_node_in_group("admin_state")
+		if _admin_cache != null and _admin_cache.has_signal("locks_changed") and not _admin_cache.is_connected("locks_changed", _on_locks_changed):
+			_admin_cache.connect("locks_changed", _on_locks_changed)
 	return _admin_cache != null and bool(_admin_cache.get("npcs_disabled"))
+
+
+## The lock changed (also arrives from the server for a player who just joined). Locked = the citizens do not exist at all:
+## every actor, spare and queue is freed once and this node stops processing, so it costs nothing until it is unlocked.
+func _on_locks_changed() -> void:
+	if _npcs_off():
+		_was_off = true
+		_remove_all_npcs()
+		set_process(false)
+	else:
+		set_process(true)   # _process_timed sees _was_off and plans a fresh crowd (a guest gets the host's roster)
 
 
 func _remove_all_npcs() -> void:
 	for a in _actors:
 		if is_instance_valid(a):
 			a.queue_free()
+	_free_spares()
 	_actors.clear()
 	_queue.clear()
 	_respawn_q.clear()
@@ -95,6 +122,7 @@ func _remove_all_npcs() -> void:
 func _ready() -> void:
 	_rng.randomize()
 	add_to_group("npc_manager")
+	_on_locks_changed.call_deferred()   # also binds to AdminState; a world that was saved locked starts with no citizens at all
 
 
 func actors() -> Array[NpcActor]:
@@ -142,11 +170,15 @@ func _city_ok() -> bool:
 ## The main menu calls this when a world is left / a new one starts: everything of the old world goes at once.
 func world_changed() -> void:
 	_clear()
+	if _npcs_off():
+		return   # locked: nothing is loaded or warmed for citizens
 	# the loading screen is up: start the heavy one-time loads now instead of during the first spawns while playing
+	var npc_paths: Array = []
 	for cid in NpcCatalog.ids():
 		var mp: String = NpcCatalog.path_of(int(cid))
 		if ResourceLoader.exists(mp):
-			ResourceLoader.load_threaded_request(mp)
+			npc_paths.append(mp)
+	Prefetch.start_background(get_tree(), npc_paths)   # one file at a time in the shared queue (all of them at once before)
 	NpcAnimBank.prewarm()
 	_pending_roster = []
 	_has_roster = false
@@ -176,6 +208,7 @@ func _process_timed(delta: float) -> void:
 	if _check_t <= 0.0:
 		_check_t = MAP_CHECK_TIME
 		_check_map()
+		_crowd_sync()
 	if _npcs_off():
 		_was_off = true
 		if not _actors.is_empty() or not _queue.is_empty() or not _respawn_q.is_empty() or not _pending_roster.is_empty():
@@ -192,6 +225,7 @@ func _process_timed(delta: float) -> void:
 		if _map != null and not _pending_roster.is_empty():
 			_apply_roster()
 	else:
+		_spare_tick(delta)
 		_spawn_wait -= delta
 		if _spawn_wait <= 0.0:
 			if not _queue.is_empty():
@@ -205,8 +239,8 @@ func _process_timed(delta: float) -> void:
 	if _lod_t <= 0.0:
 		_lod_t = LOD_TICK
 		_update_lod()
-	if client:
-		return                                   # puppets: no obstacle map, no aim scan (the host's AI does that)
+	if client and not (_promo != null and is_instance_valid(_promo) and bool(_promo.call("has_live"))):
+		return                                   # puppets: no obstacle map, no aim scan (the host's AI does that); a guest with local crowd citizens still needs them
 	_cull_t -= delta
 	if _cull_t <= 0.0:
 		_cull_t = CULL_TICK_M
@@ -235,13 +269,55 @@ func _check_map() -> void:
 	_map = map
 	NpcPathData.world_offset = Vector2(city.global_position.x, city.global_position.z)
 	NpcPathData.ground_y = city.global_position.y + NpcPathData.SIDEWALK_Y
+	NpcPathData.city_y = city.global_position.y
 	_plan_spawns()
 
 
+## The background crowd lives only while the city is ready and the admin has not switched the NPCs off.
+func _crowd_sync() -> void:
+	if _crowd != null and not is_instance_valid(_crowd):
+		_crowd = null
+	var off: bool = _npcs_off()
+	if _parked != null and not is_instance_valid(_parked):
+		_parked = null
+	if _parked == null and _map != null and _city_ok():
+		var cr := _map.get_node_or_null("CityRoot") as Node3D
+		if cr != null:
+			var pc = ParkedCarsScript.new()
+			pc.configure(cr.global_position.y + 0.02)
+			add_child(pc)
+			_parked = pc
+	if _crowd == null:
+		if not off and _map != null and _city_ok():
+			_crowd = CrowdFieldScript.new()
+			add_child(_crowd)
+			if _promo != null and is_instance_valid(_promo):
+				_promo.queue_free()
+			_promo = CrowdPromoterScript.new()
+			add_child(_promo)
+			_promo.call("setup", self, _crowd)
+	else:
+		_crowd.visible = not off
+
+
+func _stop_crowd() -> void:
+	if _promo != null and is_instance_valid(_promo):
+		_promo.queue_free()
+	_promo = null
+	if _crowd != null and is_instance_valid(_crowd):
+		_crowd.queue_free()
+	_crowd = null
+	if _parked != null and is_instance_valid(_parked):
+		_parked.queue_free()
+	_parked = null
+
+
 func _clear() -> void:
+	_stop_crowd()
 	for a in _actors:
 		if is_instance_valid(a):
 			a.queue_free()
+	_free_spares()
 	_actors.clear()
 	_queue.clear()
 	_respawn_q.clear()
@@ -328,10 +404,22 @@ func _update_obstacles() -> void:
 		var n3 := p as Node3D
 		if n3 != null:
 			NpcWorld.add(Vector2(n3.global_position.x, n3.global_position.z), NpcWorld.RADIUS_PLAYER, 0)
+	var now: float = Time.get_ticks_msec() * 0.001
+	var seen: Dictionary = {}
 	for c in tree.get_nodes_in_group("cars"):
 		var n3 := c as Node3D
 		if n3 != null:
-			NpcWorld.add(Vector2(n3.global_position.x, n3.global_position.z), NpcWorld.RADIUS_CAR, 0)
+			var cp := Vector2(n3.global_position.x, n3.global_position.z)
+			NpcWorld.add(cp, NpcWorld.RADIUS_CAR, 0)
+			var key: int = n3.get_instance_id()
+			var prev = _car_last.get(key)
+			if prev != null and now - float(prev[1]) > 0.02:
+				var v: Vector2 = (cp - (prev[0] as Vector2)) / (now - float(prev[1]))
+				if v.length() > 3.0 and v.length() < 90.0:
+					NpcWorld.car_pos.append(cp)
+					NpcWorld.car_vel.append(v)
+			seen[key] = [cp, now]
+	_car_last = seen
 
 
 ## The local player's position and, while a weapon is held in aim mode, its aim ray.
@@ -504,7 +592,69 @@ func _spawn_next() -> void:
 	_place(int(item[0]), route_index, float(pick[1]))
 
 
+func _free_spares() -> void:
+	for a in _spares:
+		if is_instance_valid(a):
+			a.queue_free()
+	_spares.clear()
+
+
+## Once the first crowd exists: one spare citizen is built every SPARE_EVERY_S (through the shared build gap) and parked under the map.
+func _spare_tick(delta: float) -> void:
+	if _map == null or not _queue.is_empty() or _spares.size() >= SPARE_MAX:
+		return
+	_spare_t += delta
+	if _spare_t < SPARE_EVERY_S or not PoliceGuard.take_build_slot():
+		return
+	_spare_t = 0.0
+	var used := {}
+	for a in _actors:
+		if is_instance_valid(a):
+			used[a.npc_id] = true
+	for a in _spares:
+		if is_instance_valid(a):
+			used[a.npc_id] = true
+	var ids: Array = []
+	for id in NpcCatalog.ids():
+		if not used.has(id):
+			ids.append(id)
+	if ids.is_empty() or NpcPathData.count() == 0:
+		return
+	var actor := NpcActor.new()
+	add_child(actor)
+	if actor.setup(int(ids[_rng.randi() % ids.size()]), 0, 0.0, _rng):
+		actor.park(SPARE_PARK)
+		_spares.append(actor)
+	else:
+		actor.queue_free()
+
+
+## A parked citizen whose model is not on the street right now (null: none ready, the caller builds one).
+func _take_spare() -> NpcActor:
+	var live := {}
+	for a in _actors:
+		if is_instance_valid(a) and not a.is_dead():
+			live[a.npc_id] = true
+	for i in range(_spares.size() - 1, -1, -1):
+		var sp: NpcActor = _spares[i]
+		if not is_instance_valid(sp):
+			_spares.remove_at(i)
+		elif not live.has(sp.npc_id):
+			_spares.remove_at(i)
+			return sp
+	return null
+
+
 func _place(id: int, route_index: int, s: float) -> void:
+	var spare: NpcActor = _take_spare()
+	if spare != null:
+		spare.net_id = _net_next
+		_net_next += 1
+		spare.unpark(route_index, s, _rng)
+		_roster_dirty = true
+		spare.died.connect(_on_actor_died)
+		_actors.append(spare)
+		return
 	var actor := NpcActor.new()
 	actor.net_id = _net_next
 	_net_next += 1
@@ -549,7 +699,7 @@ func _spawn_hidden(p: Vector2, cam: Camera3D, pl: Node3D) -> bool:
 	for a in _actors:
 		if is_instance_valid(a) and not a.is_dead() and Vector2(a.global_position.x, a.global_position.z).distance_to(p) < MIN_START_GAP:
 			return false
-	var base := Vector3(p.x, NpcPathData.ground_y, p.y)
+	var base := Vector3(p.x, NpcPathData.ground_at(p.x, p.y), p.y)
 	for h in [0.1, 0.9, 1.7]:
 		if cam.is_position_in_frustum(base + Vector3.UP * float(h)):
 			return false

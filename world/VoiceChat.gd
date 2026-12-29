@@ -3,7 +3,9 @@ extends Node
 ## - Mic button (TouchControls "mic") is PUSH-TO-TALK: hold = record, release = the microphone is closed.
 ## - Voice is only sent to players within SEND_RANGE and is heard within HEAR_RANGE (10 m).
 ## - Volume is full close up and fades smoothly towards 0 at HEAR_RANGE.
-## Audio: 16 kHz / 16-bit mono, 40 ms packets, simple noise gate (only sends while you talk).
+## Audio: 16 kHz mono, 40 ms packets, IMA-ADPCM (4 bits per sample: 325 bytes per packet instead of 1280), simple noise gate (only sends while you talk).
+## Every packet carries a sequence number and the codec state, so a lost / late / duplicated packet never breaks the next one;
+## the receiver collects 100 ms before it starts playing a talker (jitter buffer).
 
 const HEAR_RANGE := 10.0
 const FULL_VOLUME_RANGE := 2.5      # inside this distance: full volume
@@ -12,6 +14,16 @@ const RATE := 16000
 const PACKET_SAMPLES := 640         # 40 ms
 const GATE_THRESHOLD := 0.02
 const GATE_HANG := 0.35
+const HEADER_BYTES := 5            # u16 sequence | s16 predictor | u8 step index (the codec state at the start of the packet)
+const JITTER_SAMPLES := 1600       # 100 ms are collected before a talker is played
+const QUEUE_MAX_SAMPLES := 4800    # more than 300 ms waiting: the oldest audio is dropped (the delay never keeps growing)
+const GEN_FRAMES := 6400           # the AudioStreamGenerator buffer (0.4 s)
+const IMA_STEP: Array[int] = [7,8,9,10,11,12,13,14,16,17,19,21,23,25,28,31,34,37,41,45,50,55,60,66,73,80,88,97,107,118,130,143,157,173,190,209,230,253,279,307,337,371,408,449,494,544,598,658,724,796,876,963,1060,1166,1282,1411,1552,1707,1878,2066,2272,2499,2749,3024,3327,3660,4026,4428,4871,5358,5894,6484,7132,7845,8630,9493,10442,11487,12635,13899,15289,16818,18500,20350,22385,24623,27086,29794,32767]
+const IMA_INDEX: Array[int] = [-1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8]
+var _tx_seq := 0
+var _enc_pred := 0
+var _enc_idx := 0
+var _vq: Dictionary = {}            # peer id -> {"q": Array of PackedFloat32Array, "play": bool, "seq": int}
 const CAP_BUS := "VoiceCapture"
 
 var mic_on := false
@@ -55,6 +67,7 @@ func _process(delta: float) -> void:
 	if mic_on:
 		_capture(delta)
 	_update_hud(delta)
+	_pump_voice()
 
 
 func _notification(what: int) -> void:
@@ -213,10 +226,7 @@ func _send_chunk(chunk: PackedFloat32Array) -> void:
 	speaking = _hang > 0.0
 	if not speaking:
 		return
-	var bytes := PackedByteArray()
-	bytes.resize(PACKET_SAMPLES * 2)
-	for i in range(PACKET_SAMPLES):
-		bytes.encode_s16(i * 2, int(clampf(chunk[i], -1.0, 1.0) * 32000.0))
+	var bytes := _adpcm_pack(chunk)
 	var me := get_tree().get_first_node_in_group("player") as Node3D
 	if me == null:
 		return
@@ -229,9 +239,80 @@ func _send_chunk(chunk: PackedFloat32Array) -> void:
 			_voice.rpc_id(pid, bytes)
 
 
+## IMA-ADPCM: 4 bits per sample. The header holds the encoder state before this packet, so the decoder never depends on an earlier packet.
+func _adpcm_pack(chunk: PackedFloat32Array) -> PackedByteArray:
+	var n := chunk.size()
+	var out := PackedByteArray()
+	out.resize(HEADER_BYTES + n / 2)
+	out.encode_u16(0, _tx_seq & 0xFFFF)
+	_tx_seq += 1
+	out.encode_s16(2, _enc_pred)
+	out.encode_u8(4, _enc_idx)
+	var pred := _enc_pred
+	var idx := _enc_idx
+	var lo := 0
+	for i in range(n):
+		var diff := int(clampf(chunk[i], -1.0, 1.0) * 32000.0) - pred
+		var step: int = IMA_STEP[idx]
+		var code := 0
+		if diff < 0:
+			code = 8
+			diff = -diff
+		var vp := step >> 3
+		if diff >= step:
+			code |= 4
+			diff -= step
+			vp += step
+		step >>= 1
+		if diff >= step:
+			code |= 2
+			diff -= step
+			vp += step
+		step >>= 1
+		if diff >= step:
+			code |= 1
+			vp += step
+		pred = clampi(pred - vp if (code & 8) != 0 else pred + vp, -32768, 32767)
+		idx = clampi(idx + IMA_INDEX[code], 0, 88)
+		if i % 2 == 0:
+			lo = code
+		else:
+			out.encode_u8(HEADER_BYTES + i / 2, lo | (code << 4))
+	_enc_pred = pred
+	_enc_idx = idx
+	return out
+
+
+func _adpcm_unpack(bytes: PackedByteArray) -> PackedFloat32Array:
+	var pred := bytes.decode_s16(2)
+	var idx := clampi(bytes.decode_u8(4), 0, 88)
+	var n := (bytes.size() - HEADER_BYTES) * 2
+	var out := PackedFloat32Array()
+	out.resize(n)
+	for i in range(n):
+		var b := bytes.decode_u8(HEADER_BYTES + i / 2)
+		var code := (b >> 4) if i % 2 == 1 else (b & 15)
+		var step: int = IMA_STEP[idx]
+		var vp := step >> 3
+		if (code & 4) != 0:
+			vp += step
+		if (code & 2) != 0:
+			vp += step >> 1
+		if (code & 1) != 0:
+			vp += step >> 2
+		pred = clampi(pred - vp if (code & 8) != 0 else pred + vp, -32768, 32767)
+		idx = clampi(idx + IMA_INDEX[code], 0, 88)
+		out[i] = float(pred) / 32768.0
+	return out
+
+
 @rpc("any_peer", "call_remote", "unreliable", 10)   # its own channel (3 belongs to the citizens snapshots)
 func _voice(bytes: PackedByteArray) -> void:
 	var id := multiplayer.get_remote_sender_id()
+	if bytes.size() != HEADER_BYTES + PACKET_SAMPLES / 2:
+		return   # not a packet of this codec
+	if _lan != null and not bool(_lan.call("_rl_ok", "voice", id, 40.0, 60.0)):
+		return   # (a talker sends 25 packets a second)
 	var avatars: Dictionary = _lan.get("_avatars")
 	var av: Node3D = avatars.get(id)
 	var me := get_tree().get_first_node_in_group("player") as Node3D
@@ -245,16 +326,52 @@ func _voice(bytes: PackedByteArray) -> void:
 	var t := clampf((d - FULL_VOLUME_RANGE) / (HEAR_RANGE - FULL_VOLUME_RANGE), 0.0, 1.0)
 	var gain := (1.0 - t) * (1.0 - t)
 	p.volume_db = linear_to_db(maxf(gain, 0.0001))
-	var pb := p.get_stream_playback() as AudioStreamGeneratorPlayback
-	if pb == null:
-		return
-	var count := bytes.size() / 2
-	if pb.get_frames_available() < count:
-		return   # buffer full: drop to stay in sync
-	for i in range(count):
-		var v := float(bytes.decode_s16(i * 2)) / 32768.0
-		pb.push_frame(Vector2(v, v))
+	var seq := bytes.decode_u16(0)
+	var st: Dictionary = _vq.get(id, {})
+	if st.is_empty():
+		st = {"q": [], "play": false, "seq": -1}
+		_vq[id] = st
+	if int(st["seq"]) >= 0:
+		var gap := (seq - int(st["seq"])) & 0xFFFF
+		if gap == 0 or gap > 32768:
+			return   # a duplicate, or a packet that came after a newer one
+	st["seq"] = seq
+	var q: Array = st["q"]
+	q.append(_adpcm_unpack(bytes))
+	var queued := 0
+	for c in q:
+		queued += (c as PackedFloat32Array).size()
+	while queued > QUEUE_MAX_SAMPLES and q.size() > 1:
+		queued -= (q.pop_front() as PackedFloat32Array).size()
 	_speak_t[id] = 0.4
+
+
+## Jitter buffer: a talker starts playing when 100 ms are waiting; when the buffer runs dry he is collected again (no stutter on every late packet).
+func _pump_voice() -> void:
+	for id in _vq.keys():
+		var st: Dictionary = _vq[id]
+		var p: AudioStreamPlayer3D = _players.get(id)
+		if p == null or not is_instance_valid(p):
+			if float(_speak_t.get(id, 0.0)) <= 0.0:
+				_vq.erase(id)
+			continue
+		var pb := p.get_stream_playback() as AudioStreamGeneratorPlayback
+		if pb == null:
+			continue
+		var q: Array = st["q"]
+		if not bool(st["play"]):
+			var queued := 0
+			for c in q:
+				queued += (c as PackedFloat32Array).size()
+			if queued < JITTER_SAMPLES:
+				continue
+			st["play"] = true
+		while not q.is_empty() and pb.get_frames_available() >= (q[0] as PackedFloat32Array).size():
+			var chunk: PackedFloat32Array = q.pop_front()
+			for v in chunk:
+				pb.push_frame(Vector2(v, v))
+		if q.is_empty() and GEN_FRAMES - pb.get_frames_available() < 160:
+			st["play"] = false
 
 
 func _get_player(id: int, av: Node3D) -> AudioStreamPlayer3D:
@@ -282,6 +399,7 @@ func peer_left(id: int) -> void:
 		p.queue_free()
 	_players.erase(id)
 	_speak_t.erase(id)
+	_vq.erase(id)
 
 
 func reset() -> void:

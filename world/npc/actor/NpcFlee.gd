@@ -104,8 +104,7 @@ func _hop_move(delta: float) -> void:
 	_hop_t += delta
 	if _hit_stun > 0.0:
 		_hit_stun -= delta
-		speed = move_toward(speed, 0.0, BRAKE * delta)
-		return
+		speed = move_toward(speed, 1.2, BRAKE * delta)   # staggers on, does not freeze
 	var me := Vector2(global_position.x, global_position.z)
 	var to: Vector2 = _hop_to - me
 	var dist: float = to.length()
@@ -137,7 +136,12 @@ func _hop_move(delta: float) -> void:
 		goal *= LIMP_FACTOR
 	speed = move_toward(speed, goal, (BRAKE if goal < speed else ACCEL * 1.5) * delta)
 	var np: Vector2 = me + steer * minf(speed * delta, dist)
-	global_position = Vector3(np.x, NpcPathData.ground_y, np.y)
+	var next := Vector3(np.x, NpcPathData.ground_at(np.x, np.y), np.y)
+	if _build_blocks(next):
+		speed = 0.0
+		_hop_t = _hop_limit + 1.0   # give up this run
+		return
+	global_position = next
 	rotation.y = lerp_angle(rotation.y, atan2(steer.x, steer.y), 1.0 - exp(-TURN_RATE * 1.5 * delta))
 
 

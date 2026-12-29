@@ -17,7 +17,7 @@ func _tc() -> TouchControls:
 
 
 func _can_board(p: CharacterPlayer) -> bool:
-	if _pilot != null or wrecked or not visible or chassis == null or p == null or p.is_dead() or p.car_busy:
+	if _pilot != null or wrecked or not visible or chassis == null or p == null or p.is_dead() or p.is_down() or p.car_busy:
 		return false
 	if rotor_power > 0.08 or chassis.linear_velocity.length() > 2.0:
 		return false
@@ -138,7 +138,7 @@ func _ensure_enter_clip(p: CharacterPlayer) -> bool:
 		return false
 	if lib.has_animation(CLIP_KEY):
 		return true
-	var src := load(CLIP_ENTER) as Animation
+	var src := ResourceTrace.load_res(CLIP_ENTER) as Animation
 	if src == null:
 		push_warning("Helicopter: animation not found: " + CLIP_ENTER)
 		return false
@@ -163,7 +163,7 @@ func _hips_world(p: CharacterPlayer) -> Vector3:
 
 
 func _enter(p: CharacterPlayer) -> void:
-	if _enter_t >= 0.0 or p == null or p.is_dead() or p.car_busy or piloted or wrecked or chassis == null or chassis.global_position.y < -100.0 or not chassis.global_position.is_finite():
+	if _enter_t >= 0.0 or p == null or p.is_dead() or p.is_down() or p.car_busy or piloted or wrecked or chassis == null or chassis.global_position.y < -100.0 or not chassis.global_position.is_finite():
 		return   # glitch guard: already busy / piloted / wrecked / stashed far away: never carry the player there
 	_set_prompt(false)
 	p.car_begin()                              # frozen, no collision, weapon away (same as the cars)
@@ -196,6 +196,13 @@ func _enter(p: CharacterPlayer) -> void:
 	_enter_p = p
 	_seat_scale = p.visual_root.scale
 	_enter_t = 0.0
+	var finish := func(_n: int) -> void:
+		_enter_t = -1.0
+		_enter_p = null
+		_finish_enter(p)
+	ActionGuard.watch(self, "heli_enter",
+		func() -> bool: return _enter_t >= 0.0 and is_instance_valid(p),
+		func() -> float: return _enter_t, 1.5, finish)
 
 
 ## Per rendered frame while the boarding clip plays: the body slides from where it stands into the seat (first sideways, then up).

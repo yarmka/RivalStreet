@@ -1,5 +1,6 @@
 class_name WantedSystem
 extends Node
+const TreeFind = preload("res://world/TreeFind.gd")
 ## Police section 1: the wanted-star system (state + rules + HUD). No police units yet: the cops (section 3+) use the API below.
 ##
 ## Levels: 0..6 (all six exist).
@@ -24,7 +25,6 @@ signal cleared(reason: String)
 signal player_died_wanted(stars: int, by_police: bool)
 
 const Wallet = preload("res://ui/Wallet.gd")
-const FpsMode = preload("res://world/maps/FpsMode.gd")
 const WantedHudScript = preload("res://world/police/WantedHud.gd")
 
 const MAX_STARS: int = 6
@@ -44,6 +44,7 @@ const CRIME_STARS := {
 	"kill_citizen": 1, "hit_citizen": 1,
 	"resist": 2, "flee": 2, "hit_cop": 2, "shoot_cop": 2, "ram_cop": 2,
 	"refuse_fine_600": 3, "kill_cop": 4, "refuse_fine": 3, "shoot_tyres_resist": 3,
+	"fire_rpg": 3,   # firing an RPG = at least 3 stars at once
 }
 ## Violent crimes ADD stars on top of the current level (flee / resist / refused fines stop at ESCAPE_CAP = 3 stars).
 const ESCAPE_CAP: int = 3
@@ -60,6 +61,10 @@ var _was_dead: bool = false
 var _esc_t: float = 0.0
 var _police_hit_s: float = -100.0
 var _hud: Control = null
+var locked: bool = false   # world settings: the police system is switched off for everybody
+var _director: PoliceDirector = null
+var _admin_node: Node = null
+var _fine: Node = null   # PoliceFine: stops with the rest while the police are locked
 
 
 static func of(node: Node) -> WantedSystem:
@@ -81,8 +86,57 @@ func _ready() -> void:
 	_hud.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	layer.add_child(_hud)
 	var fine_node := PoliceFine.new()
+	_fine = fine_node
 	add_child(fine_node)   # section 2: the fine + the death penalty
-	add_child(PoliceDirector.new())   # section 3: simple cop spawning (temporary, replaced by sections 4-9)
+	_director = PoliceDirector.new()
+	add_child(_director)
+	_bind_lock.call_deferred()
+
+
+## Event driven (AdminState.locks_changed): the lock arrives from the server, also for a player who joins later.
+func _bind_lock() -> void:
+	_admin_node = get_tree().get_first_node_in_group("admin_state")
+	if _admin_node != null and _admin_node.has_signal("locks_changed") and not _admin_node.is_connected("locks_changed", _on_locks_changed):
+		_admin_node.connect("locks_changed", _on_locks_changed)
+	_on_locks_changed()
+
+
+func _on_locks_changed() -> void:
+	_sync_lock()
+	_set_idle(locked)
+
+
+## Locked = the police do not exist: no officer, car, helicopter, star, fine or HUD, and nothing of them thinks or ticks
+## (the director, the fine and this node stop processing completely until the lock is opened again).
+func _set_idle(off: bool) -> void:
+	set_process(not off)
+	if _director != null and is_instance_valid(_director):
+		_director.set_process(not off)
+		_director.set_physics_process(not off)
+	if _fine != null and is_instance_valid(_fine):
+		_fine.set_process(not off)
+		if _fine is CanvasItem:
+			(_fine as CanvasItem).visible = not off
+	if _hud != null and is_instance_valid(_hud):
+		_hud.visible = not off
+
+
+## Follows the admin lock: removes every officer / car / star and hides the station (no collision either).
+func _sync_lock() -> void:
+	if _admin_node == null or not is_instance_valid(_admin_node):
+		_admin_node = get_tree().get_first_node_in_group("admin_state")
+	var off: bool = _admin_node != null and bool(_admin_node.get("police_disabled"))
+	var st := get_tree().get_first_node_in_group("police_station") as Node3D
+	if st != null and st.visible == off:
+		st.visible = not off
+		st.process_mode = Node.PROCESS_MODE_DISABLED if off else Node.PROCESS_MODE_INHERIT
+	if off == locked:
+		return
+	locked = off
+	if off:
+		if _director != null:
+			_director.admin_wipe()
+		clear("admin")
 
 
 func _exit_tree() -> void:
@@ -99,7 +153,7 @@ var _city: Node = null   # cached CityRoot of the current map (the police work o
 
 
 func _world_ok() -> bool:
-	if FpsMode.active:
+	if false:
 		return false
 	if _city != null and is_instance_valid(_city) and _city.is_inside_tree():
 		return true
@@ -107,7 +161,7 @@ func _world_ok() -> bool:
 	var root: Node = get_parent()
 	var map: Node = root.get_node_or_null("Map") if root != null else null
 	if map == null:
-		map = get_tree().root.find_child("Map", true, false)   # fallback: the map is not a direct child of our parent
+		map = TreeFind.find(get_tree(), "Map")   # fallback: the map is not a direct child of our parent
 	if map != null:
 		_city = map.get_node_or_null("CityRoot")
 	return _city != null
@@ -138,6 +192,9 @@ func _process(delta: float) -> void:
 
 
 func _process_timed(delta: float) -> void:
+	_sync_lock()
+	if locked:
+		return
 	if not _world_ok():
 		if stars > 0:
 			clear("world_changed")
@@ -171,6 +228,8 @@ var _warned_world: bool = false
 
 
 func report(kind: String) -> void:
+	if locked:
+		return
 	if not _world_ok() or _player_dead():
 		if not _warned_world:
 			_warned_world = true
@@ -231,6 +290,7 @@ func _set_stars(n: int, _why: String) -> void:
 	n = clampi(n, 0, MAX_STARS)
 	if n == stars:
 		return
+	push_warning("BREADCRUMB wanted: stars %d -> %d" % [stars, n])
 	var old := stars
 	stars = n
 	_esc_t = 0.0

@@ -1,6 +1,4 @@
 extends Node
-const FpsMode = preload("res://world/maps/FpsMode.gd")
-const MineState = preload("res://world/maps/MineState.gd")
 ## The FPV strike drone service. The military app (phone) calls  request_drone(callback)  from the "نشر" button;
 ## callback gets {"ok": bool, "msg": String}.
 ## Section 3: the drone is created far away and high, on the side the player's camera is NOT looking at, flies to the player
@@ -62,11 +60,11 @@ func is_busy() -> bool:
 
 ## Answered on the next physics frame (flight start uses physics queries).
 func request_drone(callback: Callable) -> void:
-	if FpsMode.active:   # the FPS team map: no vehicles
+	if false:   # the FPS team map: no vehicles
 		if callback.is_valid():
 			callback.call({"ok": false, "msg": "غير متاح في هذا الماب"})
 		return
-	if MineState.is_inside():   # inside a mining cave: no vehicles / drones
+	if false:   # inside a mining cave: no vehicles / drones
 		if callback.is_valid():
 			callback.call({"ok": false, "msg": "لا يمكن الطلب داخل المنجم"})
 		return

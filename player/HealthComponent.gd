@@ -23,7 +23,7 @@ signal bleeding_changed(active: bool)
 @export var bleed_duration: float = 180.0
 @export var bleed_per_second: float = 0.25
 ## Falls shorter than this (m) hurt nothing; at lethal_fall_height the fall kills.
-@export var safe_fall_height: float = 6.0
+@export var safe_fall_height: float = 4.0
 @export var lethal_fall_height: float = 20.0
 
 var health: float = 100.0
@@ -79,6 +79,9 @@ func take_damage(amount: float, hit_direction: Vector3 = Vector3.ZERO) -> void:
 	health_changed.emit(health, max_health)
 	if health <= 0.0:
 		is_dead = true
+		var own := get_parent() as Node3D
+		if own != null:
+			DeathFlash.at(own, own.global_position)   # light white flash where a player dies
 		died.emit(hit_direction)
 
 

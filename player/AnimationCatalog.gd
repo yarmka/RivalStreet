@@ -7,7 +7,7 @@ class_name AnimationCatalog
 
 const FOLDER := "res://assets/animations/"
 const MovementSystem = preload("res://player/MovementSystem.gd")
-const MoveTransitions = preload("res://player/movement/MoveTransitions.gd")   # its CLIPS are loaded too
+const MeshBank = preload("res://boot/MeshBank.gd")
 
 # name -> loop?
 const CLIPS: Dictionary = {
@@ -20,8 +20,6 @@ const CLIPS: Dictionary = {
 	"roll": false,
 	# swimming (assets/animations/swim*.fbx, climb_out.fbx), see player/SwimController.gd
 	"swim": true, "swim_idle": true, "swim_hold": false, "climb_out": false,
-	# mining: ONE pickaxe swing (Mixamo "Action - mining", 0.9 s, in place). assets/animations/mine.fbx. Played by Player.play_mine_swing().
-	"mine": false,
 }
 
 const ROOT_DRIFT_LIMIT: float = 0.05
@@ -312,12 +310,137 @@ const PER_BODY_CLIPS: Array[StringName] = [&"idle", &"walk", &"slow_run", &"fast
 static var _lib_cache: Dictionary = {}   # skeleton path -> pristine AnimationLibrary (built once per game)
 
 
+# ───────────── المكتبة المخبوزة (Baked): تُبنى مرة وحدة وتنحفظ في بيانات التطبيق ─────────────
+## أول تشغيل: نحمّل كل ملفات FBX ونعالجها ثم نحفظ النتيجة + كل القيم المحسوبة في ملف واحد.
+## بعدها: نقرأ الملف الواحد مباشرة، وPrefetch ما يحمّل ملفات FBX أبداً (كانت أبطأ شي في شاشة التحميل).
+const BAKE_DIR := "user://anim_bake/"
+const BAKE_DIR_RES := "res://assets/anim_bake/"   # من المحرر يُكتب هنا كمان (يُشحن مع اللعبة)
+const BAKE_FORMAT := 1   # ارفعه لو غيّرت طريقة معالجة الكليبات في هذا الملف
+
+
+static func _bake_stamp() -> String:
+	var all_clips: Dictionary = CLIPS.duplicate()
+	all_clips.merge(MovementSystem.CLIPS)
+	all_clips.merge(IdleTurnData.CLIPS)
+	var ver := str(ProjectSettings.get_setting("application/config/version", "0"))
+	return ("%s|%d|%s|%s|%s" % [ver, BAKE_FORMAT, str(all_clips), str(IdleTurnData.MIRRORS), str(IdleTurnData.FILES)]).md5_text()
+
+
+static func _bake_path(key: String) -> String:
+	return BAKE_DIR + "%s_%s.res" % [_bake_stamp(), key.md5_text()]
+
+
+static func _bake_path_res(key: String) -> String:
+	return BAKE_DIR_RES + "%s_%s.res" % [_bake_stamp(), key.md5_text()]
+
+
+## يوجد ملف مخبوز صالح لهذه النسخة؟ (Prefetch يسأل قبل ما يقرر يحمّل ملفات FBX)
+static func has_bake() -> bool:
+	var st := _bake_stamp()
+	for d in [BAKE_DIR_RES, BAKE_DIR]:
+		var dir := DirAccess.open(String(d))
+		if dir == null:
+			continue
+		for f in dir.get_files():
+			if f.begins_with(st + "_") and (f.ends_with(".res") or f.ends_with(".res.remap")):
+				return true
+	return false
+
+
+static func _state() -> Dictionary:
+	return {
+		"motion": motion, "turn_yaw": turn_yaw, "turn_variants": turn_variants, "natural_speeds": natural_speeds,
+		"sync_ready": sync_ready, "sync_length": sync_length, "cycle_lengths": cycle_lengths, "phase_markers": phase_markers,
+		"ref_axis": _ref_axis,
+		"roll_motion_times": roll_motion_times, "roll_motion_dist": roll_motion_dist, "roll_length": roll_length,
+		"roll_contact_time": roll_contact_time, "roll_drop_times": roll_drop_times, "roll_drop_vals": roll_drop_vals,
+		"roll_raw_y": _roll_raw_y, "roll_raw_times": _roll_raw_times, "roll_raw_dist": _roll_raw_dist,
+		"climb_times": climb_times, "climb_up": climb_up, "climb_fwd": climb_fwd, "climb_length": climb_length,
+	}
+
+
+static func _restore(d: Dictionary) -> void:
+	motion = d["motion"]
+	turn_yaw = d["turn_yaw"]
+	turn_variants = d["turn_variants"]
+	natural_speeds = d["natural_speeds"]
+	sync_ready = d["sync_ready"]
+	sync_length = d["sync_length"]
+	cycle_lengths = d["cycle_lengths"]
+	phase_markers = d["phase_markers"]
+	_ref_axis = d["ref_axis"]
+	roll_motion_times = d["roll_motion_times"]
+	roll_motion_dist = d["roll_motion_dist"]
+	roll_length = d["roll_length"]
+	roll_contact_time = d["roll_contact_time"]
+	roll_drop_times = d["roll_drop_times"]
+	roll_drop_vals = d["roll_drop_vals"]
+	_roll_raw_y = d["roll_raw_y"]
+	_roll_raw_times = d["roll_raw_times"]
+	_roll_raw_dist = d["roll_raw_dist"]
+	climb_times = d["climb_times"]
+	climb_up = d["climb_up"]
+	climb_fwd = d["climb_fwd"]
+	climb_length = d["climb_length"]
+
+
+static func _load_baked(key: String) -> AnimationLibrary:
+	var path := _bake_path_res(key)
+	if not ResourceLoader.exists(path):
+		path = _bake_path(key)
+		if not FileAccess.file_exists(path):
+			return null
+	var lib := ResourceLoader.load(path, "AnimationLibrary", ResourceLoader.CACHE_MODE_IGNORE) as AnimationLibrary
+	if lib == null or not lib.has_meta("catalog_state") or lib.get_animation_list().is_empty():
+		DirAccess.remove_absolute(path)   # ملف تالف: نبنيه من جديد
+		return null
+	var d = lib.get_meta("catalog_state")
+	if not (d is Dictionary) or not (d as Dictionary).has("climb_length"):
+		DirAccess.remove_absolute(path)
+		return null
+	_restore(d)
+	lib.remove_meta("catalog_state")
+	print("AnimationCatalog: loaded baked library (%d clips) from %s" % [lib.get_animation_list().size(), path])
+	return lib
+
+
+static func _save_baked(key: String, lib: AnimationLibrary) -> void:
+	if lib == null or lib.get_animation_list().is_empty():
+		return
+	DirAccess.make_dir_recursive_absolute(BAKE_DIR)
+	var dir := DirAccess.open(BAKE_DIR)
+	if dir != null:   # ملفات النسخ القديمة
+		var st := _bake_stamp()
+		for f in dir.get_files():
+			if not f.begins_with(st + "_"):
+				dir.remove(f)
+	lib.set_meta("catalog_state", _state().duplicate(true))
+	var err := ResourceSaver.save(lib, _bake_path(key), ResourceSaver.FLAG_COMPRESS)
+	lib.remove_meta("catalog_state")
+	if err != OK:
+		push_warning("AnimationCatalog: could not save baked library (%d)" % err)
+	if MeshBank.editor_run():   # خبز تلقائي من المحرر داخل المشروع
+		DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(BAKE_DIR_RES))
+		var rd := DirAccess.open(BAKE_DIR_RES)
+		if rd != null:
+			for f in rd.get_files():
+				if not f.begins_with(_bake_stamp() + "_") and f.ends_with(".res"):
+					rd.remove(f)
+		lib.set_meta("catalog_state", _state().duplicate(true))
+		ResourceSaver.save(lib, _bake_path_res(key), ResourceSaver.FLAG_COMPRESS)
+		lib.remove_meta("catalog_state")
+
+
 ## The library is BUILT once; each body gets a light copy that shares the animation data (building it per body = hundreds of MB
 ## and a long freeze for every new police cop, which made Android kill the game).
 static func build_library(skeleton_path_from_anim_root: NodePath) -> AnimationLibrary:
 	var key := String(skeleton_path_from_anim_root)
 	if not _lib_cache.has(key):
-		_lib_cache[key] = _build_library_now(skeleton_path_from_anim_root)
+		var lib := _load_baked(key)   # التشغيلات التالية: ملف واحد جاهز بدل ~70 ملف FBX + معالجتها
+		if lib == null:
+			lib = _build_library_now(skeleton_path_from_anim_root)
+			_save_baked(key, lib)
+		_lib_cache[key] = lib
 	var source: AnimationLibrary = _lib_cache[key]
 	var copy := AnimationLibrary.new()
 	for n in source.get_animation_list():
@@ -333,7 +456,6 @@ static func _build_library_now(skeleton_path_from_anim_root: NodePath) -> Animat
 	motion.clear()
 	var all_clips: Dictionary = CLIPS.duplicate()
 	all_clips.merge(MovementSystem.CLIPS)
-	all_clips.merge(MoveTransitions.CLIPS)
 	all_clips.merge(IdleTurnData.CLIPS)
 	turn_yaw.clear()
 	turn_variants.clear()
@@ -363,11 +485,11 @@ static func _add_getup_clips(library: AnimationLibrary, skeleton_path: NodePath)
 		if raw == null:
 			push_warning("AnimationCatalog: could not load get-up clip " + String(pair[1]))
 			continue
-		library.add_animation(pair[0], GetUpData.finish_clip(raw, idle))
+		library.add_animation(pair[0], GetUpData.finish_clip(raw, idle, GetUpData.START_UP if pair[0] == GetUpData.CLIP_UP else GetUpData.START_DOWN))
 
 
 static func _load_clip(path: String, skeleton_path: NodePath, clip_name: String, mirror: bool = false) -> Animation:
-	var scene := load(path) as PackedScene
+	var scene := ResourceTrace.load_res(path) as PackedScene
 	if scene == null:
 		return null
 	var root: Node = scene.instantiate()

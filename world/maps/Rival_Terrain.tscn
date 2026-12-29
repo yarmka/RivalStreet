@@ -1,0 +1,11 @@
+[gd_scene load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://world/maps/rival/RivalTerrain.gd" id="1_rt"]
+
+[node name="Map" type="Node3D"]
+script = ExtResource("1_rt")
+metadata/preview_position = Vector3(0, 12000, 16000)
+metadata/preview_target = Vector3(0, 0, 0)
+metadata/world_limit = 20000.0
+
+[node name="Buildings" type="Node3D" parent="."]

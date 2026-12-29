@@ -105,6 +105,8 @@ func _pass_clip_ready(p: CharacterPlayer, path: String, key: String, s: int) -> 
 
 
 func _pass_enter(p: CharacterPlayer, i: int) -> void:
+	if p.is_dead() or p.is_down():
+		return
 	var s: int = seats.sides[i]
 	if not _pass_clip_ready(p, CLIP_ENTER, "enter_car", s):
 		return
@@ -112,13 +114,7 @@ func _pass_enter(p: CharacterPlayer, i: int) -> void:
 		return
 	_pass_busy = true
 	_set_prompt(false)
-	var cam_from := _cam_state(p)
-	await _fade_to(1.0, 0.18)
-	if p.is_dead() or _burnt or not visible:
-		seats.release(i, _my_peer())
-		_pass_busy = false
-		await _fade_to(0.0, 0.15)
-		return
+	# no black fade and no cinematic camera: the player's own camera follows him to the door (same as the driver's door)
 	pass_local = i
 	_pass_side = s
 	_pass_dz = seats.dzs[i] * SIZE_MULT
@@ -163,13 +159,35 @@ func _pass_enter(p: CharacterPlayer, i: int) -> void:
 	_vis0 = p.visual_root.global_transform
 	_pass_phase = 1
 	_pass_run = true
+	_guard_pass(p)
 	var t0 := 0.0 if _pass_door else ENTER_SKIP_T   # no door: the clip starts after the hand has let go of the handle, he just walks in
-	_pcin_start(1, clip_len - t0, cam_from)
+	_cam_ignore_car(p, true)
 	ap.play(_pass_clip)
 	if t0 > 0.0:
 		ap.seek(t0, true)
 	_pass_busy = false
-	await _fade_to(0.0, 0.2)
+
+
+## نفس حارس السائق لكن للراكب.
+func _guard_pass(p: CharacterPlayer) -> void:
+	var ap: AnimationPlayer = p._anim_player
+	var clip := _pass_clip
+	var seen := [0.0]
+	var busy := func() -> bool: return _pass_run and (_pass_phase == 1 or _pass_phase == 3) and is_instance_valid(p)
+	var progress := func() -> float:
+		if ap.current_animation != clip:
+			return -1.0
+		seen[0] = ap.current_animation_position
+		return seen[0]
+	var fix := func(n: int) -> void:
+		if n >= 3:
+			_pass_force_out()
+			return
+		ap.active = true
+		ap.speed_scale = 1.0
+		ap.play(clip)
+		ap.seek(float(seen[0]) if n == 1 else ap.get_animation(clip).length - 0.02, true)
+	ActionGuard.watch(self, "car_pass", busy, progress, 1.5, fix)
 
 
 ## Leaving: plays the exit clip. forced = immediate (dead / car burnt / map change / seat lost), no animation.
@@ -198,14 +216,10 @@ func _pass_exit_begin() -> void:
 	_pass_clip = "exit_car" if s > 0 else "exit_car_m"
 	_clip = _pass_clip
 	_pass_door = _pass_use_door(i)
-	var cam_from := _cam_state(p)
 	var gy := _ground_at(p, to_global(seats.exit_local(i, handle_pos)), global_position.y + 2.0)
 	_base_y = gy if not is_nan(gy) else global_position.y
 	_ground_lift = 0.0
 	_last_corr = Vector3.ZERO
-	await _fade_to(1.0, 0.18)
-	if pass_local != i:
-		return   # forced out meanwhile
 	var ap: AnimationPlayer = p._anim_player
 	ap.speed_scale = 1.0
 	ap.play(_pass_clip)
@@ -230,16 +244,20 @@ func _pass_exit_begin() -> void:
 	if not _pass_door:   # no door: skip the part where the hand opens it and the part where it pulls it shut
 		_exit_t0 = _xo_t + 0.65
 		_exit_t1 = maxf(maxf(_xc_t - 0.5, _exit_t0 + 0.8), 2.9)
-	_pcin_start(2, maxf((ap.get_animation(_pass_clip).length if _pass_door else _exit_t1 - _exit_t0) + 0.4, 0.8), cam_from)
+	_cam_ignore_car(p, true)
+	_pcin_start(3, 0.8, _cam_state(p))   # short glide from the passenger camera to the player's own camera (no side view, no fade)
 	_pass_run = true
+	_guard_pass(p)
 	ap.play(_pass_clip)
 	if _exit_t0 > 0.0:
 		ap.seek(_exit_t0, true)
 	_pass_busy = false
-	await _fade_to(0.0, 0.2)
 
 
 func _pass_force_out() -> void:
+	var _pfp := _player()
+	if _pfp != null:
+		_cam_ignore_car(_pfp, false)
 	var i := pass_local
 	pass_local = -1
 	_pass_phase = 0
@@ -339,9 +357,9 @@ func _set_pdoor(f: float, i: int) -> void:
 		var hw := to_global(_sdoor_rot(ff, i) * _pass_hp(i))
 		var was: float = float(d["was"])
 		if ff > 0.04 and was <= 0.04:
-			GameSfx.play_at(self, "car_door_open", hw)
+			GameSfx.play_at(self, "car_door_open", hw, _door_db(), 1.0, maxf(_door_db(), 0.0))
 		elif ff < 0.04 and was >= 0.04:
-			GameSfx.play_at(self, "car_door_close", hw)
+			GameSfx.play_at(self, "car_door_close", hw, _door_db(), 1.0, maxf(_door_db(), 0.0))
 	d["was"] = ff
 
 
@@ -391,6 +409,8 @@ func _pass_seq_tick(p: CharacterPlayer) -> void:
 	var ap: AnimationPlayer = p._anim_player
 	var dt := get_process_delta_time()
 	var entering := _pass_phase == 1
+	if (entering or _pass_phase == 3) and _pcin == 0:
+		_cam_face_door(p, dt, float(_pass_side))
 	var t := ap.current_animation_position if ap.is_playing() else ap.get_animation(_pass_clip).length
 	var corr := Vector3.ZERO
 	var lap := 0.0
@@ -434,6 +454,7 @@ func _pass_seq_tick(p: CharacterPlayer) -> void:
 	ap.speed_scale = 1.0
 	if entering:
 		_pass_phase = 2
+		_pcin_start(4, 0.8, _cam_state(p))   # the player camera glides into the passenger camera
 		_c_hold = corr
 		_pseat_local = global_transform.affine_inverse() * Transform3D(_vis0.basis, _vis0.origin + corr)
 		_pass_send = 0.0
@@ -478,9 +499,9 @@ func _pass_finish_exit(p: CharacterPlayer) -> void:
 		p.visual_root.global_position += vis_off
 		var vtw := p.visual_root.create_tween()
 		vtw.tween_property(p.visual_root, "position", vis_local, 0.3).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
-	_pcin_start(3, 1.1, _pcin_last)
-	p.controls_locked = true
-	_pcin_lock = true
+	_cam_ignore_car(p, false)
+	if _pcin == 0:
+		_pass_cin_end(p, true)
 
 
 func _pass_tick(delta: float) -> void:
@@ -568,11 +589,18 @@ func _pcin_start(mode: int, dur: float, from: Dictionary) -> void:
 func _pass_cin_end(p: CharacterPlayer, release: bool) -> void:
 	_pcin = 0
 	if _pcin_lock and p != null and is_instance_valid(p):
-		p.controls_locked = false
+		p.set_lock(&"pass_cin", false)
 	_pcin_lock = false
 	if release and p != null and is_instance_valid(p) and p._dc_active:
 		p._drive_cam_stamp = -1000
 		p._drive_cam_release()
+		if _cam_ign:   # the release put the close camera back: while he is still leaving the car it stays pulled back
+			p._first_person = false
+			p._target_spring_length = maxf(p._cam_distance, BOARD_CAM_ARM)
+			p.spring_arm.spring_length = p._target_spring_length
+			for rid in [chassis.get_rid(), collision_rid]:
+				if (rid as RID).is_valid():
+					p.spring_arm.add_excluded_object(rid)
 
 
 func _pass_cinema(p: CharacterPlayer, delta: float) -> void:
@@ -597,12 +625,19 @@ func _pass_cinema(p: CharacterPlayer, delta: float) -> void:
 				_pass_cin_end(p, false)
 				_pass_reset = true
 				return
+		4:   # seated: the player camera glides into the passenger camera
+			pose = _mix(_pcin_from, _pass_seat_cam(), smoothstep(0.0, 1.0, u))
+			if u >= 1.0 and _pass_phase == 2:
+				_cam_ignore_car(p, false)
+				_pass_cin_end(p, false)
+				_pass_reset = true
+				return
 		2:   # leaving: from the seat camera out to the side view
 			var side2 := _pass_side_pose()
 			side2["yaw"] = float(side2["yaw"]) + 0.12 * u * float(_pass_side)
 			pose = _mix(_pcin_from, side2, smoothstep(0.0, 1.0, minf(u / 0.30, 1.0)))
 		_:   # 3: back behind the player
-			pose = _mix(_pcin_from, _walk_pose(p), smoothstep(0.0, 1.0, u))
+			pose = _mix(_pcin_from, _door_view_pose(p, float(_pass_side)), smoothstep(0.0, 1.0, u))
 	_pcin_last = pose
 	p.drive_camera_rig({"anchor": pose["anchor"], "heading": pose["yaw"], "vel_yaw": pose["yaw"], "speed": 0.0, "slide": 0.0, "arm": pose["arm"],
 		"pitch": pose["pitch"], "fov": pose["fov"], "fp": pose["fp"], "exclude": collision_rid, "reset": true}, delta)

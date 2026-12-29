@@ -17,6 +17,7 @@
 [ext_resource type="Script" path="res://ui/main_menu/MainMenu.gd" id="14_mainmenu"]
 [ext_resource type="Script" path="res://world/FrameGovernor.gd" id="15_governor"]
 [ext_resource type="Script" path="res://world/perf/PerfLogger.gd" id="22_perflog"]
+[ext_resource type="Script" path="res://vehicles/motorcycle/MotoSystem.gd" id="90_moto"]
 [ext_resource type="Script" path="res://vehicles/car/CarSystem.gd" id="16_car"]
 [ext_resource type="Script" path="res://world/npc/NpcManager.gd" id="17_npc"]
 [ext_resource type="Script" path="res://world/traffic/TrafficManager.gd" id="18_traffic"]
@@ -62,6 +63,9 @@ script = ExtResource("15_governor")
 
 [node name="PerfLogger" type="Node" parent="."]
 script = ExtResource("22_perflog")
+
+[node name="MotoSystem" type="Node" parent="."]
+script = ExtResource("90_moto")
 
 [node name="CarSystem" type="Node" parent="."]
 script = ExtResource("16_car")

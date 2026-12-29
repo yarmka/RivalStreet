@@ -113,6 +113,8 @@ func reset() -> void:
 
 ## A bullet touched the car at world_pos (WeaponController._resolve_shot). Runs on every device (the shooter sees the part fly).
 func bullet_hit(world_pos: Vector3, dir: Vector3, wid: String = "", sniper: bool = false) -> void:
+	if car != null and car.has_method("take_hp"):
+		car.call("take_hp", 5.0)   # health: 5 HP per bullet (as the player's car); the host / offline device decides
 	var f := float(CarDamage.FORCE.get(wid, CarDamage.FORCE_DEFAULT))
 	if sniper:
 		f = maxf(f, float(CarDamage.FORCE["sniper"]))
@@ -140,6 +142,8 @@ func bullet_passes(_world_pos: Vector3, _dir: Vector3 = Vector3.ZERO) -> bool:
 
 ## The car hit something at world_pos with `impact` m/s (HOST / offline): the parts nearest to the contact share the load.
 func crash(world_pos: Vector3, dir: Vector3, impact: float) -> void:
+	if car != null and car.has_method("take_hp"):
+		car.call("take_hp", maxf(impact - CRASH_FREE, 0.0) * 2.5)   # health: 2.5 HP per m/s above the free speed (as the player's car)
 	var force := (impact - CRASH_FREE) * CRASH_GAIN
 	if force <= 0.0 or _parts.is_empty():
 		return

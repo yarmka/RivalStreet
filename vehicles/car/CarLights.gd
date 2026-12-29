@@ -1,5 +1,23 @@
 extends "res://vehicles/car/CarHud.gd"
 
+const LampBank = preload("res://boot/MeshBank.gd")   # baked mesh reads (boot/MeshBank.gd)
+const HeadProfile = preload("res://vehicles/fx/HeadlightProfile.gd")   # procedural low-beam pattern (cut-off line, wide flat beam)
+
+## ---- BMW M5 tail lamp (M5_TAIL_SHADER in CarBase.gd): a plain red light, always on and steady (no start-up animation). Only car_id "m5" ever fills _m5_mats.
+const M5_IDLE_TAIL := 0.70       # the M5 tail lamp glows red at this level all the time (brake = 1.0)
+var _m5_mats: Array[ShaderMaterial] = []
+var _broken_lamps := {}   # لمبات مكسورة (M5LampBreak): الميش -> true، ما يرجع لها توهج
+
+
+## tail lamp level 0..1: brake = 1, else the lights level; the M5 tail is a steady red light at M5_IDLE_TAIL (off only when burnt / wrecked)
+func _tail_level() -> float:
+	if _brake_on:
+		return 1.0
+	var l := 0.30 if _lights_on else 0.0
+	if not _m5_mats.is_empty() and not _burnt and _wrecked_t <= 0.0:
+		l = maxf(l, M5_IDLE_TAIL)
+	return l
+
 
 func _meshes_of(n: Node) -> Array[MeshInstance3D]:
 	var out: Array[MeshInstance3D] = []
@@ -68,9 +86,10 @@ func _build_extras() -> void:
 		l.rotation.y = PI            # a spot shines along -Z: turn it to the car's front (+Z)
 		l.rotation.x = deg_to_rad(-4.0)
 		l.spot_range = 55.0
-		l.spot_angle = 34.0
+		l.spot_angle = 38.0              # a little wider: the projector pattern fades to black before the edge of the cone
 		l.spot_angle_attenuation = 0.8
-		l.light_energy = 7.0
+		l.light_projector = HeadProfile.low_beam()   # low-beam pattern: sharp cut-off line, wide flat beam, hot spot under the line
+		l.light_energy = 7.0 * HeadProfile.LIGHT_GAIN
 		l.light_color = Color(1.0, 0.95, 0.82)
 		l.shadow_enabled = false
 		l.distance_fade_enabled = true   # far cars (traffic) stop lighting the scene: every spot costs per-pixel work on all meshes in its 55 m cone
@@ -79,7 +98,7 @@ func _build_extras() -> void:
 		l.visible = false
 		add_child(l)
 		_lights.append(l)
-		_make_flare(hp + Vector3(0.0, 0.0, 0.06), 0, Vector3(0, 0, 1), Color(1.0, 0.93, 0.75), 0.55)
+		_make_flare(hp + Vector3(0.0, 0.0, 0.06), 0, Vector3(0, 0, 1), Color(1.0, 0.93, 0.75), 0.75)
 		_flares[_flares.size() - 1]["lamp"] = _lights.size() - 1   # which head lamp this glow belongs to (a smashed lamp loses its own glow)
 		_make_beam(hp)
 	var tpos: Array[Vector3] = []
@@ -112,7 +131,8 @@ func _build_extras() -> void:
 		t.visible = false
 		add_child(t)
 		_tail_lights.append(t)
-		_make_flare(tp + Vector3(0.0, 0.0, -0.05), 1, Vector3(0, 0, -1), Color(1.0, 0.08, 0.04), 0.42)
+		if car_id != "m5":   # the M5 tail lamp is the glowing mesh itself (M5_TAIL_SHADER): no ray sprite
+			_make_flare(tp + Vector3(0.0, 0.0, -0.05), 1, Vector3(0, 0, -1), Color(1.0, 0.08, 0.04), 0.6)
 	if _lamp_mats.is_empty() and _emis.is_empty():   # the glb has no lamp parts at all (M-ATV): small glowing lenses at the lamp positions
 		for hp2 in hpos:
 			_make_lens_disc(hp2, 1.0, 0)
@@ -122,7 +142,7 @@ func _build_extras() -> void:
 	_update_lamps()   # the DRL are on from the start
 	_build_steering_wheel()
 	_horn = AudioStreamPlayer.new()
-	var hs := load("res://audio/car/horn.wav") as AudioStreamWAV
+	var hs := ResourceTrace.load_res("res://audio/car/horn.wav") as AudioStreamWAV
 	if hs != null:
 		hs = hs.duplicate() as AudioStreamWAV
 		hs.loop_mode = AudioStreamWAV.LOOP_FORWARD
@@ -144,18 +164,25 @@ func _update_lamps() -> void:
 		return
 	_lamp_state = st
 	var hi := 1.0 if (_lights_on and not _head_broken) else 0.0
-	var ti := 1.0 if _brake_on else (0.30 if _lights_on else 0.0)
+	var ti := _tail_level()
 	var di := 1.0 if (_drl_on and not (car_id in DRL_NATIVE_CARS)) else 0.0   # BMW / Challenger: the glb already has its own DRL glow
 	for i in _lamp_mats.size():
 		var sm: ShaderMaterial = _lamp_mats[i]
 		sm.set_shader_parameter("head_i", HEAD_EMIT * hi)
 		sm.set_shader_parameter("tail_i", TAIL_EMIT * ti)
 		sm.set_shader_parameter("drl_i", DRL_EMIT * di)
+		if sm.has_meta("m5tail"):
+			sm.set_shader_parameter("brake", 1.0 if _brake_on else 0.0)
 		sm.set_shader_parameter("day_i", HEAD_EMIT * DAY_HEAD_FRAC * di if not _has_drl_parts else 0.0)   # (LAMP_PART_SHADER only)
 		if _burnt:
 			continue   # the soot overlay of a burnt car stays
+		if _broken_lamps.has(_lamp_mi[i]):
+			_lamp_mi[i].material_overlay = null
+			continue
+		if sm.has_meta("m5tail"):
+			continue   # the M5 tail shader is the surface material of the lamp mesh itself (set once in _add_m5_tail), no overlay to switch
 		var masked := int(sm.get_shader_parameter("masked")) == 1
-		_lamp_mi[i].material_overlay = sm if (hi > 0.01 or ti > 0.01 or (masked and di > 0.01)) else null
+		_lamp_mi[i].material_overlay = sm if (hi > 0.01 or ti > 0.01 or (masked and di > 0.01) or sm.has_meta("m5tail")) else null   # M5 tail: always on (its off look is the clear lens)
 	for e in _emis:
 		var f := 0.0
 		if int(e["kind"]) == 0:
@@ -169,8 +196,8 @@ func _update_lamps() -> void:
 		dm.albedo_color = Color(dm.albedo_color.r, dm.albedo_color.g, dm.albedo_color.b, clampf(lv, 0.0, 1.0))
 		(d["node"] as Node3D).visible = lv > 0.01 and not (int(d["kind"]) == 0 and _head_broken)
 	for t in _tail_lights:
-		t.visible = ti > 0.01
-		t.light_energy = 1.6 * ti
+		t.visible = ti > 0.01 and not _tail_side_broken(signf(t.position.x))
+		t.light_energy = 2.6 * ti
 	for bi in _beams.size():
 		_beams[bi].visible = hi > 0.01 and not _lamp_dead(bi)
 
@@ -209,6 +236,24 @@ func _restore_native_glow() -> void:
 		if is_instance_valid(m):
 			m.set_surface_override_material(int(d["s"]), d["prev"] as Material)
 	_dead_glow.clear()
+
+
+## لمبة محددة انكسرت / تصلحت (M5)
+func set_lamp_broken(mi: MeshInstance3D, broken: bool) -> void:
+	if broken:
+		_broken_lamps[mi] = true
+	else:
+		_broken_lamps.erase(mi)
+	_lamp_state = -1
+	_update_lamps()
+
+
+## ضوء الخلف الأرضي ينطفي إذا انكسر شريط الخلف من نفس الجهة
+func _tail_side_broken(side: float) -> bool:
+	for mi in _broken_lamps:
+		if is_instance_valid(mi) and String(mi.name).begins_with("Lamp_Tail_Bar") and signf(to_local((mi as MeshInstance3D).global_transform * (mi as MeshInstance3D).get_aabb().get_center()).x) == side:
+			return true
+	return false
 
 
 ## A hit on the front smashes the head lamps: beams, glow, DRL and the glb's own lamp glow (BMW) go out (CarDamage calls this). repair() brings them back.
@@ -276,12 +321,23 @@ func _after_head_change() -> void:
 
 
 ## the sprites around the lamps (the glow you see when you look at the car): brighter when the lamp points at the camera, bigger far away
+var _beam_k := -1.0
+
+
 func _update_glow() -> void:
+	var bk := snappedf(TrafficCarLights.dark_k(0.12), 0.05)   # the light shaft in the air: almost invisible by day, full at night
+	if bk != _beam_k:
+		_beam_k = bk
+		for bm in _beams:
+			var bsm := bm.material_override as ShaderMaterial
+			if bsm != null:
+				bsm.set_shader_parameter("night_k", bk)
 	if _flares.is_empty():
 		return
 	var hi := 1.0 if (_lights_on and not _head_broken) else 0.0
-	var ti := 1.0 if _brake_on else (0.30 if _lights_on else 0.0)
+	var ti := _tail_level()
 	var cam := get_viewport().get_camera_3d() if is_inside_tree() else null
+	var day_k := TrafficCarLights.dark_k(0.55)   # by day the lamp halo is faint, at night it is full (the bloom is always on)
 	var inside := cam != null and _cam_in_cabin(cam)   # the driver's own view: his own lamps are never seen from inside the car (no glow through the rear window / body)
 	for fl in _flares:
 		var mi: MeshInstance3D = fl["node"]
@@ -298,12 +354,12 @@ func _update_glow() -> void:
 			continue
 		var raw := to_cam.normalized().dot((global_transform.basis * (fl["dir"] as Vector3)).normalized())   # > 0: the camera is on the side the lamp shines to
 		var facing := clampf(raw, 0.0, 1.0)
-		var near_k := smoothstep(FLARE_NEAR, FLARE_FAR, d) if not _lamp_mats.is_empty() else 1.0   # the lamp itself glows now: close up there is no sprite in front of it, only far away (a point of light)
-		var a := (0.30 + 0.70 * pow(facing, 1.5)) * k * smoothstep(-0.30, 0.10, raw) * near_k   # seen from the opposite side (through the car) the glow fades out completely
+		var near_k := lerpf(0.4 * TrafficCarLights.night(), 1.0, smoothstep(FLARE_NEAR, FLARE_FAR, d)) if not _lamp_mats.is_empty() else 1.0   # the lamp itself glows now: close up there is no sprite in front of it, only far away (a point of light)
+		var a := (0.30 + 0.70 * pow(facing, 1.5)) * k * smoothstep(-0.30, 0.10, raw) * near_k * day_k   # seen from the opposite side (through the car) the glow fades out completely
 		mi.visible = a > 0.004
 		var tint: Color = fl["tint"]
 		(fl["mat"] as StandardMaterial3D).albedo_color = Color(tint.r, tint.g, tint.b, clampf(a, 0.0, 1.0))
-		mi.scale = Vector3.ONE * (clampf(0.8 + d * 0.05, 0.8, 3.4) * float(fl["base"]) * (0.8 + 0.5 * facing))
+		mi.scale = Vector3.ONE * (clampf(0.8 + d * 0.05, 0.8, 3.4) * float(fl["base"]) * (0.8 + 0.5 * facing) * lerpf(1.0, 1.9, TrafficCarLights.night()))   # wider halo at night
 
 
 var _cabin_box := AABB()   # the passenger compartment (car metres), made once from the fitted model
@@ -327,6 +383,7 @@ func _collect_lamps() -> void:
 	_head_src.clear()
 	_tail_src.clear()
 	_emis.clear()
+	_m5_mats.clear()
 	_has_drl_parts = false
 	var sh := Shader.new()
 	sh.code = LAMP_SHADER
@@ -617,12 +674,30 @@ func _collect_named_lamps(psh: Shader) -> bool:
 			_head_src.append(mi)
 		if role == 1 or role == 2:
 			_tail_src.append(mi)
+		if car_id == "m5" and (String(mi.name).begins_with("Lamp_Tail_Bar") or String(mi.name) == "Lamp_Tail_Brake3"):
+			_add_m5_tail(mi)   # the plain red M5 lamp shader (CarBase.M5_TAIL_SHADER) instead of the lamp overlay
+			continue
 		if _mesh_emits(mi):
 			if role == 0 or role == 1:
 				_add_emissive_mesh(mi, role)
 			continue   # a Lamp_Drl_* with its own glow (BMW) stays native: DRL_NATIVE_CARS + _kill_native_glow()
 		_add_named_lamp(mi, role, psh)
 	return true
+
+
+## M5: the bar and the 3rd brake light get the plain red lamp surface shader (steady red, see M5_TAIL_SHADER).
+func _add_m5_tail(m: MeshInstance3D) -> void:
+	var sm := ShaderMaterial.new()
+	var sh := Shader.new()
+	sh.code = M5_TAIL_SHADER
+	sm.shader = sh
+	sm.set_shader_parameter("masked", 1)
+	sm.set_meta("m5tail", true)
+	for si in m.get_surface_override_material_count():
+		m.set_surface_override_material(si, sm)   # the lamp mesh's own (white) surface is the steady red lamp
+	_lamp_mats.append(sm)
+	_lamp_mi.append(m)
+	_m5_mats.append(sm)
 
 
 func _add_named_lamp(m: MeshInstance3D, role: int, sh: Shader) -> void:
@@ -667,10 +742,8 @@ func _lamp_centers(meshes: Array, front: bool) -> Array[Vector3]:
 		if mi == null or mi.mesh == null:
 			continue
 		var xf := _rel(mi)
-		var f := mi.mesh.get_faces()
-		var st := maxi(1, f.size() / 4000)
-		for i in range(0, f.size(), st):
-			pts.append(xf * f[i])
+		for q in LampBank.faces(mi.mesh, 4000):   # baked: no GPU sync after the first run
+			pts.append(xf * q)
 	var out: Array[Vector3] = []
 	if pts.is_empty():
 		return out
@@ -776,3 +849,4 @@ func _make_beam(pos: Vector3) -> void:
 	mi.visible = false
 	add_child(mi)
 	_beams.append(mi)
+	_beam_k = -1.0

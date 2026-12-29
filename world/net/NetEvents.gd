@@ -139,6 +139,28 @@ func _react(ev: int, zone: String, dir: Vector3, strength: float) -> void:
 	_later(id, av.puppet_react.bind(zone, dir.limit_length(1.5), clampf(strength, 0.0, 1.5)))   # when his drawn body reaches that moment
 
 
+## LOCAL player: my hand / shoulder on a wall (player/movement/EnvContact.gd). Sent on change and repeated while it lasts.
+func send_contact(flags: int, pl: Vector3, nl: Vector3, pr: Vector3, nr: Vector3) -> void:
+	if not _ready_to_send():
+		return
+	_contact.rpc(next_event_id(), flags, pl, nl, pr, nr)
+
+
+@rpc("any_peer", "call_remote", "reliable", 8)
+func _contact(ev: int, flags: int, pl: Vector3, nl: Vector3, pr: Vector3, nr: Vector3) -> void:
+	var id := multiplayer.get_remote_sender_id()
+	if multiplayer.is_server() and not _authed.has(id):
+		return
+	if flags < 0 or flags > 15 or not (pl.is_finite() and nl.is_finite() and pr.is_finite() and nr.is_finite()):
+		return
+	if not _ev_fresh(id, ev) or not _bucket_ok(_contact_bucket, id, 20.0, 12.0):
+		return
+	var av: CharacterPlayer = _avatars.get(id)
+	if av == null or not is_instance_valid(av):
+		return
+	_later(id, av.puppet_contact.bind(flags, pl, nl.limit_length(1.0), pr, nr.limit_length(1.0)))
+
+
 ## LOCAL player: my fall state changed (ragdoll / get-up face up / face down / standing). Everybody sees the same state.
 func send_fall(state: int, vel: Vector3 = Vector3.ZERO, impulse: Vector3 = Vector3.ZERO, yaw: float = 0.0, dur: float = 0.0) -> void:
 	if state == _my_fall and state != FALL_RAGDOLL:
@@ -163,11 +185,51 @@ func _fall(ev: int, state: int, pos: Vector3, vel: Vector3, impulse: Vector3, ya
 	var av: CharacterPlayer = _avatars.get(id)
 	if av != null and is_instance_valid(av):
 		av.set_meta("tp", pos)
+		if state == FALL_NONE and av.puppet_fall_state != FALL_NONE and not av.puppet_dead:
+			av.global_position = pos
+			av.visual_root.global_rotation.y = yaw
+			av.set_meta("ty", yaw)
+			var ni0: NetInterp = av.get_meta("ni", null)
+			if ni0 != null:
+				ni0.reset_to(Transform3D(Basis(Vector3.UP, yaw), pos))
+			av.reset_physics_interpolation()
 		av.puppet_fall(state, pos, vel.limit_length(40.0), impulse.limit_length(200.0), yaw, clampf(dur, 0.0, 12.0))
 		if (state == FALL_GETUP_UP or state == FALL_GETUP_DOWN) and dur > 0.5:
 			var ni: NetInterp = av.get_meta("ni", null)
 			if ni != null:
 				ni.reset_to(Transform3D(Basis(Vector3.UP, yaw), pos))   # the get-up put the body here: start the interpolation from this spot
+
+
+## LOCAL player, while my ragdoll runs (fall / roll / get-up / death): send its pose so everybody draws the SAME body.
+## ~20 Hz while it moves, 4 Hz once it rests (that is also how a late joiner gets the current pose). RagdollPoseSync.gd.
+var _rag_send_t: float = 0.0
+var _rag_prev := Vector3.ZERO
+
+
+func _send_ragdoll_pose(delta: float, p: Node) -> void:
+	var rag: RagdollController = p.get("_ragdoll") if p != null else null
+	if rag == null or not rag.active or not _ready_to_send():
+		_rag_send_t = 0.0
+		return
+	_rag_send_t -= delta
+	if _rag_send_t > 0.0:
+		return
+	var h: Vector3 = rag.hips_position()
+	_rag_send_t = 0.25 if h.distance_to(_rag_prev) < 0.01 else 0.05
+	_rag_prev = h
+	var data := RagdollPoseSync.pack(rag)
+	if not data.is_empty():
+		_rag_pose.rpc(data)
+
+
+@rpc("any_peer", "call_remote", "unreliable_ordered", 2)
+func _rag_pose(data: PackedByteArray) -> void:
+	var id := multiplayer.get_remote_sender_id()
+	if multiplayer.is_server() and not _authed.has(id):
+		return
+	var av: CharacterPlayer = _avatars.get(id)
+	if av != null and is_instance_valid(av) and data.size() < 600:
+		av.puppet_ragdoll_pose(data)
 
 
 ## ATTACKER (the car's authority) -> VICTIM player: "my car hit you". The victim applies damage + ragdoll once and tells everybody via send_fall().
@@ -263,6 +325,75 @@ func _chat(text: String) -> void:
 		chat.call("receive_action", who, text.substr(4), id)
 	else:
 		chat.call("receive_message", who, text, id)
+
+
+# ───────────── رسائل الهاتف الخاصة (تطبيق الرسائل) ─────────────
+## Private message to ONE player: client -> server (_dm_up) -> only the target (_dm_down). Nobody else receives it.
+## The phone (PhoneSystem, group "phone_messages") stores it and shows the notification banner.
+
+## The players who are online with me (not me): [{"id": peer id, "name": name}].
+func phone_players() -> Array:
+	var out: Array = []
+	if not in_room or multiplayer.multiplayer_peer == null:
+		return out
+	var me: int = multiplayer.get_unique_id()
+	for id in _names:
+		if int(id) == me:
+			continue
+		out.append({"id": int(id), "name": String(_names[id])})
+	return out
+
+
+## My name exactly as the other players see it (the server may have cleaned it).
+func phone_my_name() -> String:
+	if in_room and multiplayer.multiplayer_peer != null:
+		var mine: String = String(_names.get(multiplayer.get_unique_id(), ""))
+		if not mine.is_empty():
+			return mine
+	return _my_name
+
+
+func send_dm(to_id: int, text: String) -> bool:
+	text = text.strip_edges().substr(0, 200)
+	if text.is_empty() or not in_room or multiplayer.multiplayer_peer == null:
+		return false
+	if to_id == multiplayer.get_unique_id() or not _names.has(to_id):
+		return false
+	if multiplayer.is_server():
+		_dm_route(1, to_id, text)
+	else:
+		_dm_up.rpc_id(1, to_id, text)
+	return true
+
+
+@rpc("any_peer", "call_remote", "reliable", 9)
+func _dm_up(to_id: int, text: String) -> void:
+	var from: int = multiplayer.get_remote_sender_id()
+	if not multiplayer.is_server() or not _authed.has(from):
+		return
+	if not _rl_ok("chat", from, 3.0, 6.0):
+		return   # message flood
+	_dm_route(from, to_id, text.strip_edges().substr(0, 200))
+
+
+## Server only: forwards a private message to its target (or shows it here when the target is the host).
+func _dm_route(from: int, to_id: int, text: String) -> void:
+	if text.is_empty() or not _names.has(to_id) or to_id == from:
+		return
+	var from_name: String = String(_names.get(from, "Player"))
+	if to_id == 1:
+		_dm_show(from, from_name, text)
+	else:
+		_dm_down.rpc_id(to_id, from, from_name, text)
+
+
+@rpc("authority", "call_remote", "reliable", 9)
+func _dm_down(from: int, from_name: String, text: String) -> void:
+	_dm_show(from, from_name, text.substr(0, 200))
+
+
+func _dm_show(from: int, from_name: String, text: String) -> void:
+	get_tree().call_group("phone_messages", "receive_dm", from, from_name, text)
 
 
 # ───────────── تلف السيارات (رصاص / تصادم / تصليح) ─────────────

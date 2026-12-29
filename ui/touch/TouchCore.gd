@@ -2,14 +2,14 @@ extends "res://ui/touch/TouchApi.gd"
 
 ## FOLD_IDS without the hammer on the FPS team map (hidden, not just disabled).
 func _fold_ids() -> Array:
-	if FpsMode.active:
+	if false:
 		return FOLD_IDS.filter(func(x): return x != "build")
 	return FOLD_IDS
 
 
 ## The ids of the on-foot HUD buttons; the phone button is dropped on the FPS team map.
 func _foot_ids() -> Array:
-	if FpsMode.active or MineState.is_inside():
+	if false or false:
 		return ["exit", "more", "crouch", "run"]
 	return ["exit", "more", "crouch", "run", "phone"]
 
@@ -39,22 +39,17 @@ func _ready() -> void:
 	add_child(_wheel)
 	_wheel.weapon_selected.connect(_on_weapon_selected)
 	_wheel.closed.connect(_on_wheel_closed)
-	MineState.listeners.append(_on_mine_changed)
-	MineBag.listeners.append(_on_bag_changed)
-	tree_exiting.connect(func() -> void:
-		MineState.listeners.erase(_on_mine_changed)
-		MineBag.listeners.erase(_on_bag_changed))
 	var build_menu := BuildMenu.new()
 	build_menu.name = "BuildMenu"
 	add_child(build_menu)
 	for id in ["exit", "more", "chat", "mic", "like", "video", "crouch", "run", "phone", "respawn"]:
 		var path := "res://ui/icons/%s.png" % id
 		if ResourceLoader.exists(path):
-			_icons[id] = load(path)
+			_icons[id] = ResourceTrace.load_res(path)
 	for id in CAR_ICON_FILES:
 		var cpath := "res://ui/icons/car/%s.png" % CAR_ICON_FILES[id]
 		if ResourceLoader.exists(cpath):
-			_car_icons[id] = load(cpath)
+			_car_icons[id] = ResourceTrace.load_res(cpath)
 	get_viewport().size_changed.connect(_layout)
 	_layout()
 
@@ -146,11 +141,7 @@ func _process(delta: float) -> void:
 	if sprint_now != sprint_held:
 		sprint_held = sprint_now
 		dirty = true
-	if _mine_down:
-		if MineState.is_inside():
-			MineGear.swing()   # holding the pickaxe button keeps swinging (it returns false while a swing is running)
-		else:
-			_mine_down = false
+	_mine_down = false
 	_flash = maxf(0.0, _flash - delta * 2.2)
 	var spec_now: bool = get_tree().get_node_count_in_group("spectator_view") > 0
 	_hud_fade = move_toward(_hud_fade, 0.0 if (_dead or spec_now) else 1.0, delta * (5.0 if (_dead or spec_now) else 3.0))
@@ -240,10 +231,12 @@ func _active_ids() -> Array:
 			cids.append_array(CAR_FOLD_IDS)
 		if car_drive_ui:
 			for k in CAR_BUTTONS.keys():
-				if k != "c_aim" or car_aim_ok:
+				if (k != "c_aim" or car_aim_ok) and (bike_mode or not BIKE_IDS.has(k)):
 					cids.append(k)
 		elif car_gunner:
 			cids.append_array(["c_aim", "c_getout"])
+		if bike_mode:
+			cids.erase("c_settings")
 		return cids
 	var ids := _foot_ids()
 	if car_prompt:
@@ -252,7 +245,7 @@ func _active_ids() -> Array:
 		ids.append("d_eye")
 	if _menu_t > 0.6:
 		ids.append_array(_fold_ids())
-	if show_jump_button and not MineState.is_inside():
+	if show_jump_button and not false:
 		ids.append("jump")
 	return ids
 
@@ -270,6 +263,6 @@ func _button_state(id: String) -> Dictionary:
 		pos = origin.lerp(pos, t)
 		rad *= lerpf(0.55, 1.0, t)
 		alpha = t
-	if id == "run" and MineState.is_inside():
+	if id == "run" and false:
 		rad *= MINE_BTN_SCALE   # the pickaxe button is bigger than the run button
 	return {"pos": pos, "rad": rad, "alpha": alpha}

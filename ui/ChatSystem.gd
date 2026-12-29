@@ -138,7 +138,7 @@ func open() -> void:
 	var players: Array[Node] = get_tree().get_nodes_in_group("player")
 	if not players.is_empty():
 		_locked_player = players[0]
-		_locked_player.set("controls_locked", true)
+		_locked_player.call("set_lock", &"chat", true)
 	_input.text = ""
 	_input.grab_focus()
 	opened.emit()
@@ -154,7 +154,7 @@ func close() -> void:
 	_catcher.visible = false
 	_feed.visible = true
 	if _locked_player != null and is_instance_valid(_locked_player):
-		_locked_player.set("controls_locked", false)
+		_locked_player.call("set_lock", &"chat", false)
 	_locked_player = null
 	if _touch != null and is_instance_valid(_touch) and not _other_ui_open():
 		_touch.call("set_input_blocked", false)

@@ -31,6 +31,7 @@ var waiting_node: int = -1      # junction this car is queueing at (-1 = none)
 var wait_start: float = 0.0
 var hold_t: float = 0.0         # s this car has held the junction reservation
 var stuck_t: float = 0.0        # s standing still
+var ghost_t: float = 0.0        # > 0: gridlock breaker, traffic cars are ignored (it drives through the jam)
 
 var _path := PackedVector2Array()
 var _idx: int = 0               # the car is on the segment _path[_idx] -> _path[_idx + 1]
@@ -54,6 +55,7 @@ var _pushed: bool = false
 var _blocker_kind: int = 0          # 0 nothing | 1 queue / moving traffic (just wait) | 2 something that stands still (honk, then get away)
 var _blocker_pos := Vector2.ZERO
 var _honk_cd: float = 0.0
+var _danger_seen: int = 0           # last NpcWorld danger event this driver evaluated
 var _decide_at: float = 0.0
 var _state: int = 0                 # 0 driving | 1 U-turn | 2 detour around the blocker
 var _ignore_pos := Vector2.ZERO
@@ -91,9 +93,9 @@ func begin(a: int, b: int, start: Vector2) -> void:
 	_off_cur = 0.0
 	_honk_cd = 0.0
 	car.reversing = false
+	pos2 = start
 	_register_stop(b, a)
 	_extend()
-	pos2 = start
 
 
 func _register_stop(node: int, from_node: int) -> void:
@@ -123,11 +125,35 @@ func crossing_path(st: Dictionary) -> PackedVector2Array:
 	return _path.slice(a, b + 1)
 
 
+## Distance (m) from the car to its own route (0 on the route). Big = the car has left its lane.
+func route_error() -> float:
+	if _path.size() < 2:
+		return 0.0
+	var p: Vector2 = pos2
+	var best: float = INF
+	for k in range(maxi(_idx - 1, 0), mini(_idx + 2, _path.size() - 1)):
+		var a: Vector2 = _path[k]
+		var ab: Vector2 = _path[k + 1] - a
+		var l2: float = ab.length_squared()
+		var t: float = 0.0 if l2 < 0.0001 else clampf((p - a).dot(ab) / l2, 0.0, 1.0)
+		best = minf(best, (a + ab * t).distance_to(p))
+	return best
+
+
 func _remaining() -> float:
 	var d: float = 0.0
 	for k in range(_idx, _path.size() - 1):
 		d += _path[k].distance_to(_path[k + 1])
+	if _idx < _path.size() - 1:   # minus what the car has already driven on the current segment (a long street was never extended in time)
+		var a: Vector2 = _path[_idx]
+		var ab: Vector2 = _path[_idx + 1] - a
+		var l2: float = ab.length_squared()
+		if l2 > 0.0001:
+			d -= clampf((pos2 - a).dot(ab) / l2, 0.0, 1.0) * sqrt(l2)
 	return d
+
+
+const ORBIT_M: float = 35.0   # m: the distance round the player the traffic tries to keep
 
 
 func _extend() -> void:
@@ -152,6 +178,16 @@ func _choose_next(from_n: int, at: int) -> int:
 	var opts: Array = TrafficLanes.next_nodes(from_n, at)
 	if opts.size() == 1:
 		return int(opts[0])
+	# far from every player: take the road that stays closest to a ring round him, so the cars keep circling nearby
+	if mgr != null and mgr._min_dist(TrafficLanes.to_world(TrafficLanes.node_pos(at))) > ORBIT_M and randf() < 0.85:
+		var pick: int = int(opts[0])
+		var score: float = INF
+		for o in opts:
+			var k: float = absf(mgr._min_dist(TrafficLanes.to_world(TrafficLanes.node_pos(int(o)))) - ORBIT_M)
+			if k < score:
+				score = k
+				pick = int(o)
+		return pick
 	var d_in: Vector2 = (TrafficLanes.node_pos(at) - TrafficLanes.node_pos(from_n)).normalized()
 	var straight: int = -1
 	var best: float = 0.9
@@ -235,11 +271,26 @@ func _curve_speed(alpha: float, chord: float) -> float:
 	return maxf(sqrt(LAT_ACC_COMFORT * chord / (2.0 * s)), MIN_CURVE_SPEED)
 
 
+var _sig_hold: float = 0.0
+
+## Indicator: on while the route 8 - 24 m ahead turns away from the car's heading by more than ~22 degrees (junction turns, sharp bends),
+## kept 1.2 s after the turn so it does not flicker. U-turns / detours flash the side they move to.
+func _update_signal(dt: float, alpha: float, dist: float) -> void:
+	_sig_hold = maxf(_sig_hold - dt, 0.0)
+	if car.turn_signal == 2 and blocked_t > 0.5:
+		return
+	if dist > 3.0 and absf(alpha) > 0.38 and car.speed > 0.8:
+		car.turn_signal = 1 if alpha > 0.0 else -1
+		_sig_hold = 1.2
+	elif _sig_hold <= 0.0:
+		car.turn_signal = 0
+
+
 func think(dt: float) -> void:
 	var p3: Vector3 = car.pos
 	var pos := Vector2(p3.x, p3.z)
 	pos2 = pos
-	if car.wrecked:                       # rolled over: stays where it lies, others honk / drive around it
+	if car.wrecked or car.driver_killed:  # rolled over / the driver was shot dead: stays where it lies, others honk / drive around it
 		car.target_speed = 0.0
 		stuck_t += dt
 		blocked_t = 0.0
@@ -260,10 +311,13 @@ func think(dt: float) -> void:
 	var left := Vector2(-cos(h), sin(h))
 	var spd: float = car.speed
 	_honk_cd = maxf(_honk_cd - dt, 0.0)
+	ghost_t = maxf(ghost_t - dt, 0.0)
 	if _state == 1:
+		car.turn_signal = 1
 		_think_uturn(dt, pos, fwd)
 		return
 	if _state == 2:
+		car.turn_signal = 1
 		_think_detour(dt, pos, fwd, left)
 		return
 
@@ -276,21 +330,96 @@ func think(dt: float) -> void:
 	car.steer_input = clampf(delta / TrafficCar.MAX_STEER, -1.0, 1.0)
 
 	# ---- speed: cruise, curves, junction stop line, obstacles ahead
+	_hear_danger(pos)
+	car.panic_t = maxf(car.panic_t - dt, 0.0)
 	var vt: float = minf(cruise, car.max_speed * 0.8)
+	if car.panic_t > 0.0:   # scared: faster than cruise (obstacle / stop line / curve limits below still apply) and honking
+		vt = minf(cruise * 1.4, car.max_speed * 0.95)
+		if _honk_cd <= 0.0:
+			car.honk()
+			_honk_cd = 1.5
 	vt = minf(vt, _curve_speed(alpha1, chord1))
 	var v2: Vector2 = _lookahead(pos, clampf(spd * 1.5 + 6.0, 8.0, 24.0)) - pos
 	vt = minf(vt, _curve_speed(atan2(v2.dot(left), v2.dot(fwd)), maxf(v2.length(), 1.0)))
+	_update_signal(dt, atan2(v2.dot(left), v2.dot(fwd)), v2.length())
 	var sl: float = _stop_limit(pos, dt)
 	var ol: float = _obstacle_limit(pos, fwd)
 	vt = minf(vt, sl)
 	vt = minf(vt, ol)
+	vt = _avoid(pos, fwd, left, vt)
 	car.target_speed = maxf(vt, 0.0)
 	_track_blocked(dt, spd, sl, ol, pos, fwd, left)
+	if blocked_t > 2.0 and _blocker_kind == 2:
+		car.turn_signal = 2   # hazard lights: stuck behind something that does not move
 
 	if spd < 0.3:
 		stuck_t += dt
 	else:
 		stuck_t = 0.0
+
+
+## Gunshots / explosions near the car (NpcWorld.report_danger, the same events the citizens hear): the driver gets scared, floors it and honks, like a
+## car that was shot at. Close ones scare more than far ones; every car evaluates each event once.
+func _hear_danger(pos: Vector2) -> void:
+	var seq: int = NpcWorld.danger_seq
+	if seq == _danger_seen:
+		return
+	_danger_seen = seq
+	var d: float = pos.distance_to(Vector2(NpcWorld.danger_pos.x, NpcWorld.danger_pos.z))
+	var radius: float = NpcWorld.danger_radius * 0.8
+	if d > radius:
+		return
+	if d > radius * 0.5 and randf() > 0.5:
+		return                           # a far shot is not always noticed
+	car.panic_t = maxf(car.panic_t, lerpf(6.0, 3.0, clampf(d / maxf(radius, 1.0), 0.0, 1.0)))
+
+
+## Predicts collisions with players / player cars (closest approach in the next 2.5 s): brakes, swerves to the free side, gets out of
+## the way of a car coming fast from behind, honks. Returns the new speed target (steer_input is nudged here).
+func _avoid(pos: Vector2, fwd: Vector2, left: Vector2, vt: float) -> float:
+	car._scan_threats()
+	var my_v: Vector2 = fwd * car.speed
+	for t in TrafficCar._threats:
+		var tp: Vector3 = t[0]
+		var tv3: Vector3 = t[1]
+		var tv := Vector2(tv3.x, tv3.z)
+		if tv.length_squared() < 16.0:
+			continue   # slow / standing things are handled by the obstacle logic
+		var rel: Vector2 = Vector2(tp.x, tp.z) - pos
+		var rv: Vector2 = tv - my_v
+		if rel.length_squared() > 2500.0 or rv.length_squared() < 4.0:
+			continue
+		var tc: float = -rel.dot(rv) / rv.length_squared()
+		if tc <= 0.05 or tc > 2.5:
+			continue
+		var miss: Vector2 = rel + rv * tc
+		if miss.length() > 3.0:
+			continue
+		var away: float = -1.0 if miss.dot(left) > 0.0 else 1.0   # +1 = swerve left
+		if not _side_free(pos, fwd, left, away):
+			away = 0.0
+		if _honk_cd <= 0.0:
+			car.honk()
+			_honk_cd = 3.0
+		var along: float = rel.dot(fwd)
+		car.steer_input = clampf(car.steer_input + away * clampf(1.3 - tc * 0.4, 0.3, 1.0), -1.0, 1.0)
+		if along < -1.0 and tv.dot(fwd) > car.speed:
+			vt = maxf(vt, minf(car.speed + 4.0, car.max_speed)) if vt > 2.0 else vt   # rammed from behind: speed up and move over
+		elif tc < 1.6 or absf(rel.dot(left)) > 2.0:
+			vt = 0.0
+	return vt
+
+
+func _side_free(pos: Vector2, fwd: Vector2, left: Vector2, side: float) -> bool:
+	for d in mgr.drivers:
+		var o: TrafficDriver = d as TrafficDriver
+		if o == self:
+			continue
+		var r: Vector2 = o.pos2 - pos
+		var lat: float = r.dot(left) * side
+		if lat > 0.8 and lat < 4.5 and r.dot(fwd) > -5.0 and r.dot(fwd) < 9.0:
+			return false
+	return true
 
 
 ## Speed limit from the first junction stop line that was not yet granted (and bookkeeping of the junction reservation).
@@ -344,7 +473,7 @@ func _obstacle_limit(pos: Vector2, fwd: Vector2) -> float:
 		var rel: Vector2 = o.pos2 - pos
 		if rel.length_squared() > r2 or rel.dot(fwd) < -0.5:
 			continue
-		if _state == 2 and o.pos2.distance_to(_ignore_pos) < 2.2:
+		if ghost_t > 0.0 or (_state == 2 and o.pos2.distance_to(_ignore_pos) < 2.2):
 			continue
 		var dh: float = o.car.heading - car.heading
 		var ext_lat: float = absf(sin(dh)) * CAR_HALF_LEN + absf(cos(dh)) * CAR_HALF_W

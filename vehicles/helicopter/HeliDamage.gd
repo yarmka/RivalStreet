@@ -1,5 +1,7 @@
 extends "res://vehicles/helicopter/HeliTail.gd"
 
+const FireFx = preload("res://weapons/FireFx.gd")
+
 
 # ───────────────────────────────────────────── damage, fire, explosion ─────────────────────────────────────────────
 
@@ -156,7 +158,12 @@ func _emitter(parent: Node, pos: Vector3, o: Dictionary) -> CPUParticles3D:
 	else:
 		var sz := float(o.get("size", 1.0))
 		qm.size = Vector2(sz, sz)
-	qm.material = _fx_material(bool(o.get("add", false)))
+	if bool(o.get("streak", false)):
+		qm.material = _fx_material(true)
+	elif bool(o.get("add", false)):
+		qm.material = FireFx.flame_material(true)
+	else:
+		qm.material = FireFx.smoke_material(0.8)
 	q.mesh = qm
 	q.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	parent.add_child(q)
@@ -194,7 +201,7 @@ func _boom_fx(root: Node, pos: Vector3) -> void:
 	var column := _emitter(root, pos, {"amount": 100, "life": 7.5, "one_shot": false, "expl": 0.0, "dir": Vector3.UP, "spread": 14.0, "vmin": 4.0, "vmax": 8.0, "grav": Vector3(0, 1.5, 0), "damp": 0.2, "size": 2.2, "s0": 0.5, "s1": 4.2, "ramp": black, "start": false})   # thick black smoke, after the fire
 	var l := OmniLight3D.new()
 	l.light_color = Color(1.0, 0.6, 0.25)
-	l.light_energy = 12.0
+	l.light_energy = 12.0 * FireFx.light_mul()
 	l.omni_range = 35.0
 	root.add_child(l)
 	l.global_position = pos + Vector3.UP
@@ -255,8 +262,8 @@ static func _rust_for(src: StandardMaterial3D) -> StandardMaterial3D:
 	m.detail_enabled = true
 	m.detail_blend_mode = BaseMaterial3D.BLEND_MODE_MIX
 	m.detail_uv_layer = BaseMaterial3D.DETAIL_UV_1
-	m.detail_albedo = ImageTexture.create_from_image(col)
-	m.detail_mask = ImageTexture.create_from_image(msk)
+	m.detail_albedo = SafeTex.from_image(col)
+	m.detail_mask = SafeTex.from_image(msk)
 	_rust_src = src
 	_rust_mat = m
 	return m

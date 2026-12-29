@@ -29,13 +29,14 @@ func puppet_sync(equipped_now: bool, aiming_now: bool, reloading_now: bool, pitc
 func puppet_fire() -> void:
 	if not _is_puppet or not equipped or _ik == null:
 		return
-	if player != null:   # a remote player's / bot's shot is heard by the FPS bots too
-		BotSense.report_noise(player, player.global_position, "shot", BotSense.weapon_radius(_p_weapon))
 	_fire_t = 0.0
 	_gun_kick = 1.0
+	_kick_recoil()
 	_flash_t = 0.085
 	_flash_scale = randf_range(0.85, 1.2) * _flash_size()
-	_flash_roll = randf() * TAU
+	_flash_roll = 0.0 if (weapon_id == "sniper" or weapon_id == "akm") else randf() * TAU
+	if _flash != null:
+		_flash.call("fire", weapon_id, 0.06)
 	if state == S.IDLE or state == S.FIRING:
 		state = S.FIRING
 		_play("Fire")
@@ -60,7 +61,7 @@ func _puppet_tick(delta: float) -> void:
 		_ik.weight = move_toward(_ik.weight, 1.0 if show else 0.0, delta * (6.0 if show else 24.0))
 		_ik.active = _ik.weight > 0.001
 		if _ik.active:
-			_aim_t = move_toward(_aim_t, 1.0 if _aiming else 0.0, delta / AIM_TRANSITION)
+			_aim_t = move_toward(_aim_t, 1.0 if _aiming else 0.0, delta / float(AIM_TIME.get(weapon_id, AIM_TRANSITION)))
 			var e := smoothstep(0.0, 1.0, _aim_t)
 			var vr := player.get("visual_root") as Node3D
 			var body := 0.0

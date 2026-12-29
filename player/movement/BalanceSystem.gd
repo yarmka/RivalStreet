@@ -91,6 +91,9 @@ static func motion_factor(vel: Vector3, dir: Vector3, top: float) -> float:
 func _add(amount: float, dir: Vector3, bullet: bool) -> void:
 	if _busy():
 		return
+	var motor: Object = _hub_module("motor")
+	if motor != null:
+		amount *= float(motor.call("balance_sensitivity"))   # tired / hurt legs give way sooner
 	var cap: float = 1.6
 	if _grace > 0.0 or (bullet and not T.BAL_BULLET_FALL):
 		cap = T.BAL_NO_FALL_CAP   # cannot reach the fall value: no instant re-fall, no fall-ready meter left behind
@@ -173,6 +176,9 @@ func physics_step(delta: float) -> void:
 		_resume()
 	var decay: float = T.BAL_DECAY * (T.BAL_GRACE_DECAY_MULT if _grace > 0.0 else 1.0)
 	_grace = maxf(0.0, _grace - delta)
+	var motor: Object = _hub_module("motor")
+	if motor != null:
+		decay *= float(motor.call("balance_recovery"))
 	imbalance = maxf(0.0, imbalance - decay * delta)
 	if _heavy and imbalance < T.BAL_HEAVY_AT * 0.7:
 		_heavy = false

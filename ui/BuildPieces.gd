@@ -237,7 +237,7 @@ static func _find_tex(nm: String, kind: String) -> Texture2D:
 	for e in TEX_EXT:
 		var path := "%s%s_%s.%s" % [TEX_DIR, nm, kind, e]
 		if ResourceLoader.exists(path):
-			return load(path) as Texture2D
+			return ResourceTrace.load_res(path) as Texture2D
 	return null
 
 
@@ -257,7 +257,7 @@ static func _model(mat: String) -> Dictionary:
 	var res := {}
 	var path := String(BARRIER_MODELS.get(mat, ""))
 	if path != "" and ResourceLoader.exists(path):
-		var ps := load(path) as PackedScene
+		var ps := ResourceTrace.load_res(path) as PackedScene
 		var root: Node = null
 		if ps != null:
 			root = ps.instantiate()
@@ -375,7 +375,7 @@ static func _crack_texture(stage: int) -> ImageTexture:
 			img.set_pixel((x + 1) % size, y, Color(0.2, 0.2, 0.2, 1))
 			img.set_pixel(x, (y + 1) % size, Color(0.2, 0.2, 0.2, 1))
 	img.generate_mipmaps()
-	return ImageTexture.create_from_image(img)
+	return SafeTex.from_image(img)
 
 
 static func set_ghost_ok(ghost: Node3D, ok: bool) -> void:

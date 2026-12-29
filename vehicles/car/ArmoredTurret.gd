@@ -27,9 +27,9 @@ const HIDDEN_GRACE := 1.5
 const MASK := 1 | 2 | 128
 const GROUPS := ["npc", "remote_player", "traffic_cars", "cars", "helicopters", "heli_puppets"]
 const NPC_NAMES := {1: "REMY", 2: "CH31", 3: "CH07", 4: "CH41"}
-const SND_START := preload("res://audio/minigun/minigun_start.ogg")
-const SND_LOOP := preload("res://audio/minigun/minigun_loop.ogg")
-const SND_END := preload("res://audio/minigun/minigun_end.ogg")
+static var SND_START: AudioStream = (load("res://audio/minigun/minigun_start.ogg") if ResourceLoader.exists("res://audio/minigun/minigun_start.ogg") else null)
+static var SND_LOOP: AudioStream = (load("res://audio/minigun/minigun_loop.ogg") if ResourceLoader.exists("res://audio/minigun/minigun_loop.ogg") else null)
+static var SND_END: AudioStream = (load("res://audio/minigun/minigun_end.ogg") if ResourceLoader.exists("res://audio/minigun/minigun_end.ogg") else null)
 const AMBER := Color(1.0, 0.62, 0.12)
 const HOT := Color(1.0, 0.32, 0.08)
 
@@ -406,10 +406,7 @@ func _fire(delta: float) -> void:
 	if root == null:
 		return
 	var peer := multiplayer.get_unique_id() if multiplayer.multiplayer_peer != null else 0
-	var b := HeliBullet.new()
-	b.orange = true
-	b.setup(from, dir, car.call("_ex"), true, peer)
-	root.add_child(b)
+	HeliBullet.spawn(root, from, dir, car.call("_ex"), true, peer, true)
 	if not _view_hidden:
 		HeliGun.flash(root, from, dir)
 	var lan := get_tree().get_first_node_in_group("lan_net")
@@ -428,7 +425,7 @@ func _sound(want: bool) -> void:
 			else:
 				_snd = 1
 				_p_start.play()
-		elif _snd == 1 and ((_p_start.playing and _p_start.get_playback_position() >= SND_START.get_length() - 0.04) or not _p_start.playing):
+		elif _snd == 1 and ((_p_start.playing and _p_start.get_playback_position() >= (SND_START.get_length() if SND_START != null else 0.0) - 0.04) or not _p_start.playing):
 			_snd = 2
 			_p_loop.play()
 	elif _snd != 0:

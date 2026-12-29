@@ -9,6 +9,7 @@ func _ready() -> void:
 	_build_overlays()
 	_build_ui()
 	_root.visible = false
+	_root.process_mode = Node.PROCESS_MODE_DISABLED   # closed = nothing inside runs
 	GS.apply(get_tree())
 	_apply_overlays()
 	# the player / touch HUD may finish their own _ready after us: apply again one frame later
@@ -30,9 +31,12 @@ func open(tab: String = "graphics") -> void:
 	if _open:
 		return
 	_open = true
+	_root.process_mode = Node.PROCESS_MODE_INHERIT
 	_root.visible = true
 	_lock_game(true)
+	_skip_anim = true
 	_select_tab(tab)
+	_skip_anim = false
 	_refresh_all()
 	# the world behind a full-screen menu is hidden anyway: stop drawing it (the preview draws its own copy)
 	get_tree().root.disable_3d = true
@@ -50,6 +54,10 @@ func close() -> void:
 		return
 	_open = false
 	_root.visible = false
+	_root.process_mode = Node.PROCESS_MODE_DISABLED
+	# the live preview shares the game world: it used to keep drawing it EVERY frame after the settings were closed
+	if _preview_view != null:
+		_preview_view.render_target_update_mode = SubViewport.UPDATE_DISABLED
 	_t_index = -1
 	_t_mode = 0
 	_fling = 0.0
@@ -92,6 +100,7 @@ func _process(delta: float) -> void:
 		_reset_armed -= delta
 		if _reset_armed <= 0.0 and _reset_button != null:
 			_reset_button.text = "استعادة الإعدادات الافتراضية"
+			_style_reset(false)
 	if _fps_label != null and _fps_layer.visible:
 		var gov: Node = get_tree().get_first_node_in_group("frame_governor")
 		if gov != null and gov.has_method("stats_data"):
@@ -149,7 +158,7 @@ static func _bake_vignette() -> ImageTexture:
 		for x in 160:
 			var uv := Vector2((x + 0.5) / 160.0 - 0.5, (y + 0.5) / 90.0 - 0.5)
 			img.set_pixel(x, y, Color(0, 0, 0, smoothstep(0.22, 1.0, uv.length_squared() * 1.9)))
-	return ImageTexture.create_from_image(img)
+	return SafeTex.from_image(img)
 
 
 func _apply_overlays() -> void:
@@ -164,11 +173,17 @@ func _apply_overlays() -> void:
 ## Lowers the 3D render scale when the frame rate drops below the target and raises it again when there is headroom.
 ## The step grows with how far the frame rate is below the target (a phone at 15 FPS needs a big cut at once, not 0.05 per second),
 ## the floor is 0.4, and the check runs twice a second. Going up again is slow and careful so the picture does not pump.
+var _cpu_ema: float = 0.0   # smoothed ms per frame spent in scripts + physics (Performance.TIME_PROCESS / TIME_PHYSICS_PROCESS)
+
+
 func _update_dynamic_resolution(delta: float) -> void:
 	if not bool(GS.get_value("dynamic_res")):
 		if _dyn_scale < 0.999 and not _open:
 			_dyn_scale = 1.0
 		return
+	# One frame is too noisy to judge (the log showed 20-230 ms swings): smooth it over ~1 s.
+	var cpu_now: float = (Performance.get_monitor(Performance.TIME_PROCESS) + Performance.get_monitor(Performance.TIME_PHYSICS_PROCESS)) * 1000.0
+	_cpu_ema = lerpf(_cpu_ema, minf(cpu_now, 250.0), 0.04)
 	_dyn_timer += delta
 	if _dyn_timer < 0.5:
 		return
@@ -183,9 +198,15 @@ func _update_dynamic_resolution(delta: float) -> void:
 		var dd: Dictionary = gov.call("stats_data")
 		if not dd.is_empty():
 			fps = float(dd["fps_real"])   # the real speed: the shown FPS is snapped by VSync (60/30/20) and made this loop shrink the picture forever
-	var base: float = float(GS.get_value("render_scale"))
+	var base: float = float(GS.eff("render_scale"))   # eff: CrashGuard may hold the resolution lower than the setting (low memory / ramp)
 	var cur: float = get_tree().root.scaling_3d_scale
-	if fps < target - 6.0:
+	# CPU-bound (scripts + physics take most of the frame, e.g. a police chase): a smaller picture saves NOTHING there. The live log showed the scale
+	# falling to 0.40 with only 100-250 draw calls while scripts took 50-230 ms: a blurry picture and the same low FPS. So the scale is not cut then.
+	var cpu_bound: bool = _cpu_ema > 1000.0 / maxf(fps, 1.0) * 0.55
+	if cpu_bound and fps < target - 1.0:
+		if cur < base:
+			cur = minf(base, cur + 0.04)   # take back what an earlier GPU-bound moment took
+	elif fps < target - 6.0:
 		var deficit: float = clampf((target - fps) / target, 0.0, 1.0)   # 0 .. 1
 		# Far below the target (e.g. 15 of 30 FPS) a smaller picture hardly helps: much of the cost does not depend on the resolution
 		# (HUD, sky, vertices, upscaler) and the frame rate moves in steps with the screen refresh (60/30/20/15). Do not shrink below 0.55 then.
@@ -198,3 +219,8 @@ func _update_dynamic_resolution(delta: float) -> void:
 		get_tree().root.scaling_3d_mode = GS.upscale_mode_for(cur)
 		get_tree().root.scaling_3d_scale = cur
 	_dyn_scale = cur
+
+
+## Implemented in SettingsLayout.gd (declared here so this script compiles).
+func _style_reset(_armed: bool) -> void:
+	pass

@@ -14,7 +14,7 @@ func _build_stage() -> void:
 	_stage_vp.own_world_3d = true
 	_stage_vp.msaa_3d = Viewport.MSAA_DISABLED   # MSAA ثقيل على الجوال
 	_stage_vp.screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA
-	_stage_vp.scaling_3d_scale = 0.85
+	_stage_vp.scaling_3d_scale = 0.75
 	_stage_vp.render_target_update_mode = SubViewport.UPDATE_WHEN_VISIBLE
 	container.add_child(_stage_vp)
 

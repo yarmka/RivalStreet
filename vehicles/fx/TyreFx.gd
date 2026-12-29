@@ -1,4 +1,5 @@
 extends Node3D
+const FireFx = preload("res://weapons/FireFx.gd")
 ## Tyre effects: black skid marks on the ground + white smoke.
 ## The smoke is REAL TYRE SMOKE: soft cloudy puffs (billboard particles with a noise-cloud texture) born at each rear tyre's contact patch.
 ## They stay where they were born (world space), roll upwards, swell to about 4x their size, turn from dense white-grey to thin transparent and drift away.
@@ -26,10 +27,10 @@ const DIRT_FADE_TIME := 45.0
 ## per surface: track = rut colour, torn = colour once the tyre digs (wheelspin / slide), ta = track opacity,
 ## dust = dust / spray colour, da = dust opacity, chunk = flung clods colour, vel = dust speed factor
 const SURF := {
-	"grass": {"track": Color(0.12, 0.2, 0.06), "torn": Color(0.2, 0.13, 0.07), "ta": 0.40, "dust": Color(0.52, 0.56, 0.38), "da": 0.10, "chunk": Color(0.17, 0.13, 0.06), "vel": 0.8},
-	"sand": {"track": Color(0.55, 0.45, 0.3), "torn": Color(0.48, 0.38, 0.25), "ta": 0.42, "dust": Color(0.86, 0.76, 0.56), "da": 0.55, "chunk": Color(0.78, 0.67, 0.47), "vel": 1.0},
-	"wet_sand": {"track": Color(0.3, 0.24, 0.17), "torn": Color(0.25, 0.2, 0.14), "ta": 0.55, "dust": Color(0.6, 0.55, 0.45), "da": 0.16, "chunk": Color(0.3, 0.25, 0.18), "vel": 0.7},
-	"gravel": {"track": Color(0.5, 0.47, 0.42), "torn": Color(0.4, 0.37, 0.33), "ta": 0.32, "dust": Color(0.72, 0.68, 0.6), "da": 0.42, "chunk": Color(0.55, 0.52, 0.48), "vel": 1.0},
+	"grass": {"track": Color(0.12, 0.2, 0.06), "torn": Color(0.2, 0.13, 0.07), "ta": 0.40, "dust": Color(0.52, 0.56, 0.38), "da": 0.10, "chunk": Color(0.15, 0.115, 0.055), "vel": 0.8},
+	"sand": {"track": Color(0.55, 0.45, 0.3), "torn": Color(0.48, 0.38, 0.25), "ta": 0.42, "dust": Color(0.86, 0.76, 0.56), "da": 0.55, "chunk": Color(0.60, 0.50, 0.34), "vel": 1.0},
+	"wet_sand": {"track": Color(0.3, 0.24, 0.17), "torn": Color(0.25, 0.2, 0.14), "ta": 0.55, "dust": Color(0.6, 0.55, 0.45), "da": 0.16, "chunk": Color(0.26, 0.21, 0.15), "vel": 0.7},
+	"gravel": {"track": Color(0.5, 0.47, 0.42), "torn": Color(0.4, 0.37, 0.33), "ta": 0.32, "dust": Color(0.72, 0.68, 0.6), "da": 0.42, "chunk": Color(0.42, 0.39, 0.35), "vel": 1.0},
 	"mud": {"track": Color(0.12, 0.08, 0.045), "torn": Color(0.09, 0.06, 0.035), "ta": 0.72, "dust": Color(0.3, 0.22, 0.14), "da": 0.08, "chunk": Color(0.11, 0.075, 0.045), "vel": 0.7},
 	"water": {"dust": Color(0.92, 0.96, 1.0), "da": 0.55, "vel": 1.5},
 }
@@ -103,6 +104,9 @@ var _base := PackedFloat32Array()
 var _fade_t := 0.0
 var _drift_t := 0.0
 var _k := 0.0
+var mark_w := MARK_W              # the motorcycle sets a narrower tyre and faster smoke (MotoTyreFx.gd)
+var smoke_delay := SMOKE_DELAY
+var smoke_ramp := SMOKE_RAMP
 var mark_level := 0.0   # 0..1: how hard the tyres are drawing black skid marks THIS frame (0 = no mark on the ground). TyreSfx plays the squeal only while this is > 0
 
 
@@ -163,59 +167,14 @@ static func _cloud_texture() -> ImageTexture:
 			a = a * a * (3.0 - 2.0 * a)
 			var shade := 0.80 + 0.20 * v   # slightly darker in the thick parts: gives the puff some volume
 			img.set_pixel(x, y, Color(shade, shade, shade, a))
-	_puff_tex = ImageTexture.create_from_image(img)
+	_puff_tex = SafeTex.from_image(img)
 	return _puff_tex
 
 
-static var _smoke_tex: ImageTexture
-
-
-## 2x2 atlas of wispy, uneven puffs (each particle picks one, so the cloud does not repeat)
-static func _smoke_texture() -> ImageTexture:
-	if _smoke_tex != null:
-		return _smoke_tex
-	var n := 64
-	var nf := FastNoiseLite.new()
-	nf.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
-	nf.frequency = 0.05
-	nf.fractal_type = FastNoiseLite.FRACTAL_FBM
-	nf.fractal_octaves = 4
-	var img := Image.create(n * 2, n * 2, false, Image.FORMAT_RGBA8)
-	for f in 4:
-		nf.seed = 31 + f * 17
-		for y in n:
-			for x in n:
-				var wx := nf.get_noise_2d(float(x) + 91.0, float(y)) * 0.35
-				var wy := nf.get_noise_2d(float(x), float(y) + 57.0) * 0.35
-				var dx := (float(x) + 0.5) / float(n) * 2.0 - 1.0
-				var dy := (float(y) + 0.5) / float(n) * 2.0 - 1.0
-				var r := sqrt(pow(dx + wx, 2.0) + pow(dy + wy, 2.0))
-				var border := 1.0 - smoothstep(0.7, 1.0, sqrt(dx * dx + dy * dy))
-				var v := nf.get_noise_2d(float(x) * 1.7, float(y) * 1.7) * 0.5 + 0.5
-				var a := clampf((1.0 - smoothstep(0.1, 0.95, r)) * smoothstep(0.2, 0.75, v) * 1.25, 0.0, 1.0) * border
-				var shade := clampf(0.82 + 0.18 * v - 0.08 * dy, 0.0, 1.0)
-				img.set_pixel(x + (f % 2) * n, y + (f >> 1) * n, Color(shade, shade, shade, a))
-	img.generate_mipmaps()
-	_smoke_tex = ImageTexture.create_from_image(img)
-	return _smoke_tex
-
-
 func _build_smoke() -> void:
-	var mat := StandardMaterial3D.new()
-	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	mat.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
-	mat.billboard_keep_scale = true
-	mat.particles_anim_h_frames = 2
-	mat.particles_anim_v_frames = 2
-	mat.vertex_color_use_as_albedo = true
-	mat.albedo_texture = _smoke_texture()
-	mat.albedo_color = Color(0.86, 0.86, 0.87, 1.0)   # tyre smoke is a bright grey-white
-	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-	mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
 	var quad := QuadMesh.new()
 	quad.size = Vector2.ONE
-	quad.material = mat
+	quad.material = FireFx.smoke_material(0.0)   # lit volumetric smoke (weapons/FireFx.gd)
 	var grow := Curve.new()   # a puff swells while it rises
 	grow.add_point(Vector2(0.0, 0.18))
 	grow.add_point(Vector2(0.25, 0.6))
@@ -367,7 +326,7 @@ func update(delta: float, cps: Array, nrm: Array, skid: Array, oks: Array, drift
 		_drift_t += delta
 	else:
 		_drift_t = maxf(_drift_t - delta * 2.5, 0.0)
-	var ramp := smoothstep(SMOKE_DELAY, SMOKE_DELAY + SMOKE_RAMP, _drift_t)
+	var ramp := smoothstep(smoke_delay, smoke_delay + smoke_ramp, _drift_t)
 	var target := ramp * clampf(drift / 0.6, 0.0, 1.0)
 	_k = lerpf(_k, target, 1.0 - exp(-delta * (1.2 if target > _k else 3.0)))
 	for j in 2:
@@ -407,7 +366,7 @@ func _mark(i: int, cp: Vector3, n: Vector3, inten: float) -> void:
 	if not cp.is_finite() or not n.is_finite() or not dir.is_finite() or side.length_squared() < 0.5:
 		_last[i] = cp   # (a NaN / degenerate mark became a giant white / pink sheet)
 		return
-	var b := Basis(side * MARK_W, n, dir * dist)
+	var b := Basis(side * mark_w, n, dir * dist)
 	var mid := (cp + _last[i]) * 0.5 + n * LIFT
 	_mm.set_instance_transform(_next, Transform3D(b, mid))
 	var ramp: float = smoothstep(0.0, MARK_RAMP, _mark_age[i])   # a slide starts as a faint scuff and darkens
@@ -417,7 +376,7 @@ func _mark(i: int, cp: Vector3, n: Vector3, inten: float) -> void:
 	var bend := Vector3.ZERO
 	var start_a := 0.0   # a new mark fades in
 	if joined:
-		bend = b.inverse() * ((_pside[i] - side) * MARK_W)
+		bend = b.inverse() * ((_pside[i] - side) * mark_w)
 		start_a = _palpha[i] / a0
 	_mm.set_instance_custom_data(_next, Color(bend.x, bend.y, bend.z, start_a))
 	_pside[i] = side
@@ -455,7 +414,7 @@ static func _dirt_texture() -> ImageTexture:
 			var tread := 0.7 + 0.3 * smoothstep(0.42, 0.58, s_)
 			var noise := 0.8 + 0.2 * (nf.get_noise_2d(float(x), float(y)) * 0.5 + 0.5)
 			img.set_pixel(x, y, Color(1, 1, 1, clampf(prof * tread * noise, 0.0, 1.0)))
-	_dirt_tex = ImageTexture.create_from_image(img)
+	_dirt_tex = SafeTex.from_image(img)
 	return _dirt_tex
 
 
@@ -580,9 +539,11 @@ func _build_soft() -> void:
 		add_child(p)
 		p.global_transform = Transform3D.IDENTITY
 		_dust.append(p)
-	var cmat := StandardMaterial3D.new()
-	cmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	var cmat := StandardMaterial3D.new()   # LIT (per-vertex: cheap on Mali): clods take the sun / ambient / night darkness instead of glowing like an unshaded colour
+	cmat.shading_mode = BaseMaterial3D.SHADING_MODE_PER_VERTEX
 	cmat.vertex_color_use_as_albedo = true
+	cmat.roughness = 1.0
+	cmat.metallic_specular = 0.0
 	var sph := SphereMesh.new()
 	sph.radius = 0.05
 	sph.height = 0.09

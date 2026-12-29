@@ -1,8 +1,8 @@
 extends Node
 class_name AdminState
 ## Server-side admin state shared by every player (group "admin_state"; node "AdminState" in main.tscn).
-## Today it holds one switch: the phone map is disabled for everybody (map_disabled). Section 5 (time / weather admin)
-## reuses the same permission check, so the rules live here once.
+## It holds the world locks of the phone "world settings" app (npc / traffic / police). Every lock is decided by the server,
+## saved there, pushed to every player (also to a player who joins later) and announces itself with locks_changed.
 ##
 ## How it works
 ##  - The server (or the host, or a single-player game) is the only authority. The state lives there and is saved to
@@ -15,18 +15,21 @@ class_name AdminState
 ##  - Who is an admin: the server / host always. Others only through grant_admin(peer_id), which only works on the
 ##    server (hook it to your own login / admin-list code). Clients learn their own admin flag from the server, which
 ##    is used only to show or hide the switch in the UI; the real check is always done again on the server.
-## Everything that must react (the phone) listens to map_disabled_changed; nothing polls.
+## Everything that must react (NpcManager, TrafficManager, WantedSystem, the phone) listens to locks_changed; nothing polls.
 
-signal map_disabled_changed(disabled: bool)
 signal npcs_disabled_changed(disabled: bool)
 signal admin_changed(admin: bool)
+signal locks_changed
 
 const SAVE_PATH: String = "user://server_state.cfg"
+const NO_PEOPLE := true   # NPCs, traffic and police are off (memory on phones); false = back to the saved switches
 
-## True = the phone map is off for all players.
-var map_disabled: bool = false
 ## True = every NPC (citizens + traffic cars) is stopped and removed from the world for ALL players in the room.
 var npcs_disabled: bool = false
+## Separate switches of the phone "world settings" app.
+var traffic_disabled: bool = false
+var police_disabled: bool = false
+const LOCK_VARS := {"npc": "npcs_disabled", "traffic": "traffic_disabled", "police": "police_disabled"}
 
 var _admin_peers: Dictionary = {} # server only: peer id -> true (the server itself, id 1, is always an admin)
 var _local_admin: bool = false    # client only: what the server told us about ourselves
@@ -88,35 +91,11 @@ func grant_admin(peer_id: int, value: bool = true) -> void:
 		_rpc_sync_admin.rpc_id(peer_id, value)
 
 
-# ------------------------------------------------------------------ the map switch
-## Called by the UI. Safe for anybody to call: a non-admin call does nothing (and the server re-checks anyway).
-func set_map_disabled(value: bool) -> void:
-	if not is_admin():
-		return
-	if not _online():
-		_server_set_map_disabled(value) # single player
-	elif multiplayer.is_server():
-		_server_set_map_disabled(value)
-	else:
-		_rpc_request_map_disabled.rpc_id(1, value)
-
-
-## Client -> server. any_peer so an admin client may ask; the server decides who is allowed.
-@rpc("any_peer", "call_remote", "reliable")
-func _rpc_request_map_disabled(value: bool) -> void:
-	if not multiplayer.is_server():
-		return
-	var sender: int = multiplayer.get_remote_sender_id()
-	if not is_admin(sender):
-		push_warning("AdminState: peer %d tried to change the map without permission" % sender)
-		return
-	_server_set_map_disabled(value)
-
-
-## ---- the NPC switch (same rules as the map switch: server decides, everybody gets it) ----
+## ---- the NPC switch (the server decides, everybody gets it) ----
 func set_npcs_disabled(value: bool) -> void:
 	if not is_admin():
 		return
+	set_lock("traffic", value)
 	if not _online() or multiplayer.is_server():
 		_server_set_npcs_disabled(value)
 	else:
@@ -151,6 +130,55 @@ func _apply_npcs_disabled(value: bool) -> void:
 		return
 	npcs_disabled = value
 	npcs_disabled_changed.emit(value)
+	locks_changed.emit()
+
+
+# ------------------------------------------------------------------ world locks (phone app)
+func is_locked(key: String) -> bool:
+	return LOCK_VARS.has(key) and bool(get(LOCK_VARS[key]))
+
+
+## Safe for anybody to call: only an admin changes anything, and the server checks again.
+func set_lock(key: String, value: bool) -> void:
+	if not is_admin() or not LOCK_VARS.has(key):
+		return
+	if not _online() or multiplayer.is_server():
+		_server_set_lock(key, value)
+	else:
+		_rpc_request_lock.rpc_id(1, key, value)
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func _rpc_request_lock(key: String, value: bool) -> void:
+	if not multiplayer.is_server() or not LOCK_VARS.has(key):
+		return
+	var sender: int = multiplayer.get_remote_sender_id()
+	if not is_admin(sender):
+		push_warning("AdminState: peer %d tried to lock %s without permission" % [sender, key])
+		return
+	_server_set_lock(key, value)
+
+
+func _server_set_lock(key: String, value: bool) -> void:
+	_apply_lock(key, value)
+	_save()
+	if _online():
+		_rpc_sync_lock.rpc(key, value)
+
+
+@rpc("authority", "call_remote", "reliable")
+func _rpc_sync_lock(key: String, value: bool) -> void:
+	_apply_lock(key, value)
+
+
+func _apply_lock(key: String, value: bool) -> void:
+	if not LOCK_VARS.has(key) or is_locked(key) == value:
+		return
+	if key == "npc":
+		_apply_npcs_disabled(value)   # emits locks_changed itself
+		return
+	set(LOCK_VARS[key], value)
+	locks_changed.emit()
 
 
 ## Client -> server: "send me the current state" (new player). Answered only to the asking peer.
@@ -161,12 +189,6 @@ func _rpc_request_sync() -> void:
 	_push_state_to(multiplayer.get_remote_sender_id())
 
 
-## Server -> clients. "authority" = only the server may send it, so one client cannot fake it to another.
-@rpc("authority", "call_remote", "reliable")
-func _rpc_sync_map_disabled(value: bool) -> void:
-	_apply_map_disabled(value)
-
-
 @rpc("authority", "call_remote", "reliable")
 func _rpc_sync_admin(value: bool) -> void:
 	if _local_admin != value:
@@ -174,26 +196,13 @@ func _rpc_sync_admin(value: bool) -> void:
 		admin_changed.emit(is_admin())
 
 
-func _server_set_map_disabled(value: bool) -> void:
-	_apply_map_disabled(value)
-	_save()
-	if _online():
-		_rpc_sync_map_disabled.rpc(value) # every connected peer
-
-
-func _apply_map_disabled(value: bool) -> void:
-	if map_disabled == value:
-		return
-	map_disabled = value
-	map_disabled_changed.emit(value)
-
-
 # ------------------------------------------------------------------ joining / leaving
 func _push_state_to(peer_id: int) -> void:
 	if peer_id <= 0 or not multiplayer.get_peers().has(peer_id):
 		return
-	_rpc_sync_map_disabled.rpc_id(peer_id, map_disabled)
 	_rpc_sync_npcs_disabled.rpc_id(peer_id, npcs_disabled)
+	_rpc_sync_lock.rpc_id(peer_id, "traffic", traffic_disabled)
+	_rpc_sync_lock.rpc_id(peer_id, "police", police_disabled)
 	_rpc_sync_admin.rpc_id(peer_id, is_admin(peer_id))
 
 
@@ -226,8 +235,9 @@ func _save() -> void:
 	if not is_server_side():
 		return
 	var cfg := ConfigFile.new()
-	cfg.set_value("server", "map_disabled", map_disabled)
 	cfg.set_value("server", "npcs_disabled", npcs_disabled)
+	cfg.set_value("server", "traffic_disabled", traffic_disabled)
+	cfg.set_value("server", "police_disabled", police_disabled)
 	var err: int = cfg.save(SAVE_PATH)
 	if err != OK:
 		push_warning("AdminState: could not save %s (error %d)" % [SAVE_PATH, err])
@@ -235,10 +245,14 @@ func _save() -> void:
 
 func _load() -> void:
 	var cfg := ConfigFile.new()
-	var value: bool = false
 	var npc_value: bool = false
 	if cfg.load(SAVE_PATH) == OK:
-		value = bool(cfg.get_value("server", "map_disabled", false))
 		npc_value = bool(cfg.get_value("server", "npcs_disabled", false))
-	_apply_map_disabled(value)
 	_apply_npcs_disabled(npc_value)
+	traffic_disabled = bool(cfg.get_value("server", "traffic_disabled", npc_value))
+	police_disabled = bool(cfg.get_value("server", "police_disabled", false))
+	if NO_PEOPLE:
+		npcs_disabled = true
+		traffic_disabled = true
+		police_disabled = true
+	locks_changed.emit()

@@ -3,6 +3,27 @@ extends "res://vehicles/car/CarDoors.gd"
 
 # ───────────── clips ─────────────
 
+## المقطع الخام لكل ملف: نفتح مشهد الـ FBX مرة وحدة فقط في كل اللعبة (كان يتفتح لكل لاعب/أول ركوب = لاق)
+static var _src_cache := {}
+
+
+static func _extract_clip(path: String) -> Animation:
+	var scene := ResourceTrace.load_res(path) as PackedScene
+	if scene == null:
+		push_warning("Car: animation not found: " + path)
+		return null
+	var root := scene.instantiate()
+	var src: Animation = null
+	for n in root.find_children("*", "AnimationPlayer", true, false):
+		for an in (n as AnimationPlayer).get_animation_list():
+			var a := (n as AnimationPlayer).get_animation(an)
+			if an != "RESET" and (src == null or a.length > src.length):
+				src = a
+	var out: Animation = src.duplicate(true) if src != null else null
+	root.free()
+	return out
+
+
 func _ensure_clip(p: CharacterPlayer, path: String, key: String) -> bool:
 	var ap: AnimationPlayer = p._anim_player
 	if ap == null or p._target_skeleton == null:
@@ -12,22 +33,13 @@ func _ensure_clip(p: CharacterPlayer, path: String, key: String) -> bool:
 		return false
 	if lib.has_animation(key):
 		return true
-	var scene := load(path) as PackedScene
-	if scene == null:
-		push_warning("Car: animation not found: " + path)
-		return false
-	var root := scene.instantiate()
-	var src: Animation = null
-	for n in root.find_children("*", "AnimationPlayer", true, false):
-		for an in (n as AnimationPlayer).get_animation_list():
-			var a := (n as AnimationPlayer).get_animation(an)
-			if an != "RESET" and (src == null or a.length > src.length):
-				src = a
+	var src: Animation = _src_cache.get(path) as Animation
 	if src == null:
-		root.queue_free()
-		return false
+		src = _extract_clip(path)
+		if src == null:
+			return false
+		_src_cache[path] = src
 	var clip: Animation = src.duplicate(true)
-	root.queue_free()
 	var sk_path := String(ap.get_parent().get_path_to(p._target_skeleton))
 	for i in clip.get_track_count():
 		var old := String(clip.track_get_path(i))
@@ -36,6 +48,15 @@ func _ensure_clip(p: CharacterPlayer, path: String, key: String) -> bool:
 	clip.loop_mode = Animation.LOOP_NONE
 	lib.add_animation(key, clip)
 	return true
+
+
+## قياس مؤقت: يطبع أي خطوة في الركوب أخذت أكثر من 15 ملّي ثانية (ابحث في السجل عن [CarEnter])
+func _perf(step: String, t0: int) -> int:
+	var now := Time.get_ticks_usec()
+	var ms := float(now - t0) / 1000.0
+	if ms > 15.0:
+		print("[CarEnter] %s: %.1f ms" % [step, ms])
+	return now
 
 
 func _attach_modifier(p: CharacterPlayer) -> bool:
@@ -128,20 +149,75 @@ func _pilot_phys(p: CharacterPlayer, on: bool) -> void:
 		p.collision_shape.disabled = false   # enabled BEFORE car_end() places the player (the floor snap needs it)
 
 
+# BOARD_CAM_ARM and _cam_ign now live in CarApi (CarPassengers, an ancestor of this script, uses them).
+var _cam_saved_fp := false
+
+
+## Boarding / leaving with the player's OWN camera: its spring arm must not collide with this car (before: the camera was pushed into the player's head / the roof).
+func _cam_ignore_car(p: CharacterPlayer, on: bool) -> void:
+	if p == null or not is_instance_valid(p) or p.spring_arm == null or chassis == null or on == _cam_ign:
+		return
+	_cam_ign = on
+	if on:
+		# the player's own first-person flag (while a driving camera is active the game keeps it in _dc_prev_fp)
+		_cam_saved_fp = p._dc_prev_fp if p._dc_active else p._first_person
+		p._first_person = false   # first-person has no body to look at: the third-person view is used for the animation only
+		p._target_spring_length = maxf(p._cam_distance, BOARD_CAM_ARM)
+	else:
+		if p._dc_active:
+			p._dc_prev_fp = _cam_saved_fp   # the driving camera remembers the REAL walking view, not the temporary one
+		else:
+			p._first_person = _cam_saved_fp
+			p._target_spring_length = 0.0 if p._first_person else p._cam_distance
+	for rid in [chassis.get_rid(), collision_rid]:
+		if not (rid as RID).is_valid():
+			continue
+		if on:
+			p.spring_arm.add_excluded_object(rid)
+		else:
+			p.spring_arm.remove_excluded_object(rid)
+
+
+## The camera view while he boards / leaves: outside the door, behind the player, pulled back so the whole movement is visible.
+func _door_view_pose(p: CharacterPlayer, side: float = 1.0) -> Dictionary:
+	var face := -global_transform.basis.x * side
+	face.y = 0.0
+	return {"anchor": p.global_position + Vector3(0.0, p._camera_target_height(), 0.0), "yaw": atan2(-face.x, -face.z), "pitch": p.third_person_start_pitch,
+		"arm": maxf(p._cam_distance, BOARD_CAM_ARM), "fov": p.walk_fov, "fp": false}
+
+
+## While he boards, the camera turns (gently) behind the player so that it looks at the door he is walking to.
+func _cam_face_door(p: CharacterPlayer, dt: float, side: float = 1.0) -> void:
+	var face := -global_transform.basis.x * side
+	face.y = 0.0
+	if face.length() < 0.01:
+		return
+	var want := atan2(-face.x, -face.z)
+	p._camera_yaw = lerp_angle(p._camera_yaw, want, clampf(dt * 3.0, 0.0, 1.0))
+	p.camera_pivot.rotation = Vector3(p._pitch, p._camera_yaw, 0.0)   # (the pivot only follows _camera_yaw where the game applies it: here it must be applied by hand)
+
+
 func _enter(p: CharacterPlayer) -> void:
 	# glitch guard: a car waiting in the stash (hidden, 6000 m away), one that is already busy / driven, or a dead player would carry the player to the stash
-	if not visible or chassis == null or chassis.global_position.y < -100.0 or not chassis.global_position.is_finite() or _busy or p == null or p.is_dead() or p.car_busy:
+	if not visible or chassis == null or chassis.global_position.y < -100.0 or not chassis.global_position.is_finite() or _busy or p == null or p.is_dead() or p.is_down() or p.car_busy:
 		return
+	push_warning("BREADCRUMB car: enter")
+	var _p0 := Time.get_ticks_usec()
 	if not _begin(p, CLIP_ENTER, "enter_car"):
 		return
+	_perf("ensure_clip", _p0)
 	_door_skip = _door_gone()
 	_door_was = 0.0
 	_door_snd = false
-	var cam_from := _cam_state(p)   # where the camera is now: the cinematic starts from here
-	await _fade_to(1.0, 0.18)
+	# no black fade and no cinematic camera: the player's own camera stays on the player while he walks to the door, opens it and sits down
+	var _pt := Time.get_ticks_usec()
 	p.car_begin()
+	_pt = _perf("car_begin", _pt)
 	_pilot_phys(p, true)   # the driver is not a physical body
-	_ui(true, false)   # the walking controls vanish as soon as the boarding starts
+	_cam_ignore_car(p, true)
+	_pt = _perf("pilot_phys", _pt)
+	_ui(true, false)
+	_pt = _perf("ui", _pt)   # the walking controls vanish as soon as the boarding starts
 	_vpos0 = p.visual_root.position
 	_base_y = p.global_position.y
 	var ap: AnimationPlayer = p._anim_player
@@ -166,15 +242,16 @@ func _enter(p: CharacterPlayer) -> void:
 	_c_end = to_global(seat_hips) - _hips(p)
 	_seek(p, 0.0)
 	_vis0 = p.visual_root.global_transform
+	_pt = _perf("pose_setup", _pt)
 	apply_local_look()   # أنا اللي بركب: السيارة تاخذ شكلي
+	_pt = _perf("apply_local_look", _pt)
 	state = S.ENTERING
 	_running = true
+	_guard_board(p)
 	var t0 := ENTER_SKIP_T if _door_skip else 0.0   # no door: the clip starts after the hand has opened it and let go, he just walks in
-	_cin_start(p, 1, (clip_len - t0) / BOARD_SPEED, cam_from)
 	ap.play(_clip)
 	if t0 > 0.0:
 		ap.seek(t0, true)
-	await _fade_to(0.0, 0.2)
 
 
 func _exit(p: CharacterPlayer) -> void:
@@ -188,8 +265,8 @@ func _exit(p: CharacterPlayer) -> void:
 	_door_skip = _door_gone()
 	var gy := _ground_at(p, to_global(Vector3(handle_pos.x + 1.0, 0.0, handle_pos.z)), global_position.y + 2.0)   # the REAL ground beside the car now (before it used the height from when he got in: on a slope / ramp the legs were under the ground)
 	_base_y = gy if not is_nan(gy) else global_position.y
-	_cin_start(p, 2, p._anim_player.get_animation(_clip).length * (0.6 if _door_skip else 1.0) / BOARD_SPEED, _cam_state(p))   # the camera leaves the driving view and swings out to the car
-	await _fade_to(1.0, 0.18)
+	_cam_ignore_car(p, true)
+	_cin_start(p, 3, 0.8, _cam_state(p))   # short glide from the driving camera to the player's own camera (no side view, no fade)
 	var ap: AnimationPlayer = p._anim_player
 	ap.play(_clip)
 	ap.pause()
@@ -217,10 +294,32 @@ func _exit(p: CharacterPlayer) -> void:
 		_cin_dur = maxf((_exit_t1 - _exit_t0 + 0.4) / BOARD_SPEED, 0.5)   # the camera swing lasts as long as what is really played (it used 0.6 x the whole clip: too long / too short)
 	state = S.EXITING
 	_running = true
+	_guard_board(p)
 	ap.play(_clip)
 	if _exit_t0 > 0.0:
 		ap.seek(_exit_t0, true)
-	await _fade_to(0.0, 0.2)
+
+
+## يراقب ركوب / نزول السائق: الأنميشن انقطع أو وقف -> يرجعه، ثم يقفز لآخره، ثم يلغي العملية بأمان.
+func _guard_board(p: CharacterPlayer) -> void:
+	var ap: AnimationPlayer = p._anim_player
+	var clip := _clip
+	var seen := [0.0]   # آخر موضع سليم للمقطع
+	var busy := func() -> bool: return _running and is_instance_valid(p)
+	var progress := func() -> float:
+		if ap.current_animation != clip:
+			return -1.0
+		seen[0] = ap.current_animation_position
+		return seen[0]
+	var fix := func(n: int) -> void:
+		if n >= 3:
+			_abort(p)
+			return
+		ap.active = true
+		ap.speed_scale = BOARD_SPEED
+		ap.play(clip)
+		ap.seek(float(seen[0]) if n == 1 else ap.get_animation(clip).length - 0.02, true)
+	ActionGuard.watch(self, "car_board", busy, progress, 1.5, fix)
 
 
 ## where the animated hand is at second t of the exit clip (linear between the samples)
@@ -232,6 +331,9 @@ func _xh_at(side: String, t: float) -> Vector3:
 	var i := int(f)
 	var j := mini(i + 1, arr.size() - 1)
 	return (arr[i] as Vector3).lerp(arr[j] as Vector3, f - float(i))
+
+
+static var _grab_cache: Dictionary = {}
 
 
 func _sample_exit_grabs(p: CharacterPlayer, hp: Vector3 = Vector3.INF, side: int = 1, dz: float = 0.0) -> void:
@@ -247,12 +349,24 @@ func _sample_exit_grabs(p: CharacterPlayer, hp: Vector3 = Vector3.INF, side: int
 	_xc_t = maxf(n - 1.2, 2.0)
 	_xh_len = n
 	_xh_pos = {"L": [], "R": []}
+	# the clip's hand path is the same every time for a character: sampled once, then reused (stored relative to the body, in car space)
+	var key := "%d:%s" % [p._target_skeleton.get_instance_id(), _clip]
+	var cached: Array = _grab_cache.get(key, [])
+	var fresh: Array = []
+	var origin: Vector3 = p.visual_root.global_position
+	var car_basis := global_transform.basis.orthonormalized()
+	var k := 0
 	var t := 0.0
 	while t <= n:
-		_seek(p, t)
+		if cached.is_empty():
+			_seek(p, t)
+			var inv := car_basis.inverse()
+			fresh.append([inv * (_mod.bone_world(p._target_skeleton, "LeftHand") - origin), inv * (_mod.bone_world(p._target_skeleton, "RightHand") - origin)])
+		var smp: Array = fresh[k] if cached.is_empty() else cached[k]
+		k += 1
 		var cy := _c0y * (1.0 - _ss(1.4, 2.8, t))
 		for s in ["L", "R"]:
-			var hand_p := _mod.bone_world(p._target_skeleton, "LeftHand" if s == "L" else "RightHand") + Vector3(0.0, cy, 0.0)
+			var hand_p: Vector3 = origin + car_basis * (smp[0 if s == "L" else 1] as Vector3) + Vector3(0.0, cy, 0.0)
 			(_xh_pos[s] as Array).append(hand_p)
 			if t < n * 0.5:
 				var d := hand_p.distance_to(h_closed)
@@ -260,13 +374,15 @@ func _sample_exit_grabs(p: CharacterPlayer, hp: Vector3 = Vector3.INF, side: int
 					best_o = d
 					_xo_t = t
 					_xo_hand = s
-			elif t >= n * 0.74:   # only the clip's own door-closing gesture (last quarter): the old search took ANY moment the hand passed near the open handle, e.g. the left hand while stepping out (xc_t 3.4 on Supra / Camry / Land Cruiser) -> the door shut by itself ~1.4 s before the arm gesture and the player "closed the air"
+			elif t >= n * 0.74:   # only the clip's own door-closing gesture (last quarter): the old search took ANY moment the hand passed near the open handle, e.g. the left hand while stepping out (xc_t 3.4 on Supra / Land Cruiser) -> the door shut by itself ~1.4 s before the arm gesture and the player "closed the air"
 				var d2 := hand_p.distance_to(h_open)
 				if d2 < best_c:
 					best_c = d2
 					_xc_t = t
 					_xc_hand = s
 		t += 0.05
+	if cached.is_empty():
+		_grab_cache[key] = fresh
 	_xo_t = maxf(_xo_t, 0.45)
 	_xc_t = clampf(_xc_t, _xo_t + 1.2, maxf(n - 1.0, _xo_t + 1.2))   # the push must fit inside the clip (it used to end after the clip: the door then shut by itself)
 	_seek(p, 0.0)
@@ -274,7 +390,7 @@ func _sample_exit_grabs(p: CharacterPlayer, hp: Vector3 = Vector3.INF, side: int
 
 ## Snow on the body (roof, bonnet, boot, doors, spoiler): grows while the car stands in snowfall, melts away while it drives.
 func _setup_car_snow() -> void:
-	var src := load("res://world/surface_weather.gdshader") as Shader
+	var src := ResourceTrace.load_res("res://world/surface_weather.gdshader") as Shader
 	if src == null:
 		return
 	# the car has its OWN snow amount: the wet / rain globals are switched off for it (no puddles on a roof)
@@ -287,9 +403,12 @@ func _setup_car_snow() -> void:
 	_snow_mat = ShaderMaterial.new()
 	_snow_mat.shader = sh
 	_snow_mat.render_priority = -10
-	for nm in ["Body", "Driver_Door", "Passenger_Door", "spoiler", "rooffin", "bumpers", "skirt"]:
+	for nm in ["Body", "Part_Hood", "Part_Roof", "Part_Trunk", "Part_FenderL", "Part_FenderR", "Part_QuarterL", "Part_QuarterR", "Part_BumperF", "Part_BumperR", "Part_SkirtL", "Part_SkirtR", "Driver_Door", "Passenger_Door", "spoiler", "rooffin", "bumpers", "skirt"]:
 		for m in _meshes_of(_model.find_child(nm, true, false)):
 			if m.material_overlay == null:
+				m.material_overlay = _snow_mat
+			elif m.material_overlay.resource_name == CarDamage.INNER_NAME:
+				_snow_mat.next_pass = m.material_overlay   # a damaged car: snow on top, the black inner face stays
 				m.material_overlay = _snow_mat
 
 
@@ -395,6 +514,10 @@ func _set_prompt(on: bool) -> void:
 	if on == _prompt_on:
 		return
 	_prompt_on = on
+	if on:
+		# شكل السيارة (لوحة/زجاج/ألوان/ملصقات) يتجهز وأنت قريب منها، مو لحظة الضغط على الركوب
+		# (كان ينبني بعد الضغط مباشرة = لاق قبل فتح الباب). لو الشكل نفسه، apply_local_look ما يسوي شي.
+		call_deferred(&"apply_local_look")
 	var t := _tc()
 	if t != null:
 		t.set_car_prompt(on)
@@ -408,6 +531,8 @@ func _tick(p: CharacterPlayer) -> void:
 	var ap: AnimationPlayer = p._anim_player
 	var dt := get_process_delta_time()
 	var entering := state == S.ENTERING
+	if (entering or state == S.EXITING) and _cin == 0:
+		_cam_face_door(p, dt)
 	var t := ap.current_animation_position if ap.is_playing() else ap.get_animation(_clip).length
 	var corr := Vector3.ZERO
 	var wheel := 0.0
@@ -536,6 +661,7 @@ func _tick(p: CharacterPlayer) -> void:
 			_busy = false
 			_c_hold = corr
 			_seat_local = global_transform.affine_inverse() * Transform3D(_vis0.basis, _vis0.origin + corr)
+			_cin_start(p, 4, 0.8, _cam_state(p))   # the player camera glides into the driving camera
 			_start_driving()
 		else:
 			_finish_exit(p)
@@ -622,10 +748,10 @@ func _ground_step(p: CharacterPlayer, free: bool, dt: float) -> void:
 func _door_sfx(door: float) -> void:
 	if door > 0.04 and _door_was <= 0.04:
 		_door_snd = true
-		GameSfx.play_at(self, "car_door_open", handle_world())
+		GameSfx.play_at(self, "car_door_open", handle_world(), _door_db(), 1.0, maxf(_door_db(), 0.0))
 	elif door < 0.04 and _door_was >= 0.04 and _door_snd:
 		_door_snd = false
-		GameSfx.play_at(self, "car_door_close", handle_world())
+		GameSfx.play_at(self, "car_door_close", handle_world(), _door_db(), 1.0, maxf(_door_db(), 0.0))
 	_door_was = door
 
 

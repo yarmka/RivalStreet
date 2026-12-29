@@ -102,6 +102,9 @@ func _process(delta: float) -> void:
 	_tick()
 
 
+var _sun_retry_at: int = 0
+
+
 func _tick() -> void:
 	var cam: Camera3D = get_viewport().get_camera_3d()
 	if cam == null or _items.is_empty():
@@ -127,7 +130,8 @@ func _tick() -> void:
 		_day_night = get_tree().get_first_node_in_group("day_night")
 	if _day_night != null and _day_night.has_method("sun_direction"):
 		sun_dir = _day_night.call("sun_direction")
-	if _sun == null or not is_instance_valid(_sun):
+	if (_sun == null or not is_instance_valid(_sun)) and Time.get_ticks_msec() >= _sun_retry_at:
+		_sun_retry_at = Time.get_ticks_msec() + 5000   # PERF: a map without a node called "Sun" walked the WHOLE tree at every tick; now at most every 5 s
 		var lights: Array[Node] = get_tree().root.find_children("Sun", "DirectionalLight3D", true, false)
 		_sun = lights[0] as DirectionalLight3D if not lights.is_empty() else null
 	if _sun != null and _sun.visible and _sun.shadow_enabled and sun_dir.y > 0.02:

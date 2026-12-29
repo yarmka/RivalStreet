@@ -14,6 +14,7 @@ shader_type spatial;
 // Waves pass (section 3): the sea mesh is now a polar grid that follows the camera (world/SeaController.gd), and the vertex shader lifts it
 // with the SAME four waves the physics uses (world/SeaWaves.gd), so a swimmer rises and falls with exactly what is drawn. The waves come in
 // sets, travel along the wind, shrink in the shallows, run up the beach, and leave wet sand behind. The weather changes size, colour and foam.
+// Pass 2: normal-map ripples + foam texture, Gerstner crests, crest foam from the squeezed surface, engine sky reflection, adaptive detail.
 // Quality: 0 low (primary waves only), 1 medium (+ chop detail), 2 high (+ fine ripples).
 
 render_mode blend_mix, cull_disabled, diffuse_lambert, specular_schlick_ggx;
@@ -31,7 +32,7 @@ uniform float beach_w = 28.0;          // must match MapBuilder.BEACH_W
 uniform float floor_y = -16.0;         // must match MapBuilder.FLOOR_Y
 
 uniform vec3 shallow_color : source_color = vec3(0.20, 0.68, 0.66);
-uniform vec3 deep_color : source_color = vec3(0.015, 0.19, 0.33);
+uniform vec3 deep_color : source_color = vec3(0.004, 0.085, 0.250);
 uniform vec3 foam_color : source_color = vec3(0.96, 0.98, 1.0);
 uniform vec3 horizon_color : source_color = vec3(0.5, 0.66, 0.88);   // set by MapBuilder from the sky every half second
 uniform float fade_start = 500.0;
@@ -56,9 +57,17 @@ uniform float weather_gray = 0.0;      // 0 clear .. 1 stormy: the water turns g
 uniform float foam_boost = 0.0;        // more white caps in rough weather
 uniform int quality = 2;
 
+// ---- realism pass 2 (set by world/SeaController.gd)
+uniform sampler2D normal_tex : hint_normal, filter_linear_mipmap, repeat_enable;       // seamless ripple normals (replaces 6 procedural noise calls per pixel)
+uniform sampler2D foam_tex : hint_default_black, filter_linear_mipmap, repeat_enable;  // seamless noise for white caps / lace foam
+uniform float detail_scale = 1.0;      // 1 = full detail range, lower = the fine detail fades out closer (adaptive: SeaController lowers it when the FPS drops)
+uniform float gerstner = 2.2;          // horizontal crest sharpening (0 = plain sine waves). The physics keeps the plain sine: the shift is at most ~0.3 of the amplitude
+uniform float sky_blend = 0.6;         // weight of the hand-made sky colour; the rest is the engine's own sky reflection (low ROUGHNESS). 1.0 = old look
+
 varying vec3 w_pos;
 varying float v_wave;                  // wave height at this vertex (m above sea_y), shallow water included
 varying vec2 v_slope;                  // slope of the primary waves
+varying float v_jac;                   // 1 = flat surface, below ~0.8 = the crest is squeezed together (foam)
 
 // Same numbers as MapBuilder.height_at(d): d = distance (m) from the edge of the slab.
 float terrain_h(float d) {
@@ -109,7 +118,8 @@ vec2 wave(vec2 p, vec2 k, float amp, float speed, float t, float dist) {
 
 // Slope of the whole swell (low frequency): six crossing wave trains on a slightly warped surface.
 vec2 swell_slope(vec2 p, float t, float dist) {
-	p += 2.2 * vec2(sin(p.y * 0.11 + t * 0.21), cos(p.x * 0.09 - t * 0.17));
+	p += 3.2 * vec2(sin(p.y * 0.11 + t * 0.21), cos(p.x * 0.09 - t * 0.17));
+	p += 1.6 * vec2(sin(p.y * 0.047 - t * 0.13 + 1.3), cos(p.x * 0.041 + t * 0.11 + 0.6));   // slow sweep: crescent-shaped wave fronts
 	vec2 g = vec2(0.0);
 	g += wave(p, vec2(0.31, 0.19), 0.50, 1.10, t, dist);
 	g += wave(p, vec2(-0.23, 0.41), 0.40, 1.35, t, dist);
@@ -120,76 +130,49 @@ vec2 swell_slope(vec2 p, float t, float dist) {
 	return g;
 }
 
-// Fine ripples: slope of two scrolling noise layers (finite differences), only near the camera.
+// Fine ripples: two scrolling samples of a seamless normal map (cheaper than the old 6 noise calls, and no shimmer thanks to the mipmaps).
+const mat2 ROT = mat2(vec2(0.8, 0.6), vec2(-0.6, 0.8));
 vec2 ripple_slope(vec2 p, float t, float dist) {
-	float fade = 1.0 - smoothstep(25.0, 140.0, dist);
+	float fade = 1.0 - smoothstep(25.0 * detail_scale, 140.0 * detail_scale, dist);
 	if (fade <= 0.001) {
 		return vec2(0.0);
 	}
-	vec2 q1 = p * 2.3 + vec2(t * 0.35, -t * 0.22);
-	vec2 q2 = p * 5.1 + vec2(-t * 0.55, t * 0.41);
-	float e = 0.12;
-	float h1 = vnoise(q1);
-	float h2 = vnoise(q2);
-	vec2 g1 = vec2(vnoise(q1 + vec2(e, 0.0)) - h1, vnoise(q1 + vec2(0.0, e)) - h1) / e;
-	vec2 g2 = vec2(vnoise(q2 + vec2(e, 0.0)) - h2, vnoise(q2 + vec2(0.0, e)) - h2) / e;
-	return (g1 * 0.55 + g2 * 0.30) * fade;
+	vec2 a = texture(normal_tex, p * 0.21 + vec2(t * 0.030, -t * 0.020)).xy * 2.0 - 1.0;
+	vec2 b = texture(normal_tex, ROT * p * 0.47 + vec2(-t * 0.045, t * 0.030)).xy * 2.0 - 1.0;
+	return (a * 0.55 + b * 0.30) * 2.5 * fade;
 }
 
-const float GRAV = 9.81;
-// dir offset (rad), wavelength (m), share of amplitude, phase: same numbers as SeaWaves.WAVES
-const vec4 WV[4] = vec4[4](vec4(0.0, 38.0, 0.40, 0.7), vec4(0.35, 23.0, 0.28, 2.1), vec4(-0.45, 14.0, 0.20, 4.0), vec4(0.80, 8.5, 0.12, 5.3));
-
-// angular speed rounded to a whole number of cycles per wave_period, so the shared clock wraps without a jump
-float qa(float w) {
-	float b = TAU / wave_period;
-	return max(1.0, round(w / b)) * b;
-}
-
-// sets of waves: a few big ones, then a calm spell (same formula as SeaWaves.envelope)
-float group_env(vec2 p) {
-	float kg = TAU / 180.0;
-	float wg = qa(sqrt(GRAV * TAU / 38.0) * 0.45);
-	float along = dot(p, wind_dir);
-	float across = -p.x * wind_dir.y + p.y * wind_dir.x;
-	float g = 0.5 + 0.5 * sin(kg * along - wg * wave_time + 0.9 * sin(across * 0.013));
-	g = g * g * (3.0 - 2.0 * g);
-	return 1.0 - group_depth * (1.0 - g);
-}
-
-// returns (height, slope x, slope z) of the four primary waves. cell = size of a mesh cell here: waves shorter than ~4 cells fade out
-vec3 primary_waves(vec2 p, float cell) {
-	float base = atan(wind_dir.y, wind_dir.x);
-	float h = 0.0;
-	vec2 s = vec2(0.0);
-	for (int i = 0; i < 4; i++) {
-		vec4 w = WV[i];
-		float k = TAU / w.y;
-		float a = base + w.x;
-		vec2 d = vec2(cos(a), sin(a));
-		float lod = 1.0 - smoothstep(0.14, 0.30, cell / w.y);
-		float ph = k * dot(p, d) - qa(sqrt(GRAV * k)) * wave_time + w.w;
-		h += w.z * lod * sin(ph);
-		s += d * (w.z * lod * k * cos(ph));
-	}
-	float amp = wave_amp * group_env(p);
-	return vec3(h * amp, s * amp);
-}
+#include "res://world/ocean.gdshaderinc"
+varying vec2 rest;
+varying vec2 v_wk;
+varying float v_crest;                 // live whitecap (the surface folding over)
 
 void vertex() {
 	vec3 wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	float y = sea_y;
 	v_wave = 0.0;
 	v_slope = vec2(0.0);
+	v_jac = 1.0;
+	vec2 dsp = vec2(0.0);
+	rest = wp.xz;
+	v_wk = vec2(0.0);
+	v_crest = 0.0;
 	if (use_displacement) {
 		float dist = length(wp - CAMERA_POSITION_WORLD);
 		float d = dist_to_city(wp.xz);
 		float ter = terrain_h(d);
-		float cell = max(1.0, dist * 0.075);
-		vec3 pr = primary_waves(wp.xz, cell);
-		float shoal = mix(0.5, 1.0, smoothstep(0.3, 4.0, sea_y - ter));   // waves shrink in the shallows
-		v_wave = pr.x * shoal;
-		v_slope = pr.yz * shoal;
+		float cell = max(0.6, dist * 0.075);
+		float shoal = mix(0.5, 1.0, smoothstep(0.3, 4.0, sea_y - ter));
+		float gk = smoothstep(0.3, 5.0, sea_y - ter);
+		float fm;
+		vec3 od = ocean_displace(wp.xz, wave_time, wave_amp, cell, fm) * (1.0 - smoothstep(700.0, 1600.0, dist));
+		v_wave = od.y * shoal;
+		dsp = od.xz * gk;
+		v_crest = quality > 0 ? fm : 0.0;
+		vec3 wk = wake_eval(wp.xz);
+		v_wave += wk.x;
+		v_wk = wk.yz;
+		wp.xz += dsp;
 		y = sea_y + v_wave;
 		if (fx_count + rg_count > 0 && dist < 260.0) {
 			y += wfx_eval(wp.xz, fx_time, false, cell).x;   // real 3D waves of the bodies in the water (world/water_fx.gdshaderinc)
@@ -204,6 +187,7 @@ void vertex() {
 		}
 	}
 	VERTEX.y = y - MODEL_MATRIX[3].y;
+	VERTEX.xz += dsp;
 	w_pos = vec3(wp.x, y, wp.z);
 }
 
@@ -235,8 +219,10 @@ void fragment() {
 	float breakup = 0.6 + 0.4 * sin(p.x * 0.9 + t * 1.1) * sin(p.y * 1.1 - t * 0.8);
 	float foam = clamp(edge * breakup * 1.3, 0.0, 1.0);
 	float lace = smoothstep(-0.16, -0.03, de) * step(de, 0.0) * wetness;
-	foam = max(foam, lace * smoothstep(0.50, 0.78, vnoise(p * 3.0 + vec2(t * 0.3, -t * 0.2))) * 0.75);
-	float rel = v_wave / max(wave_amp, 0.05);
+	if (lace > 0.0) {
+		foam = max(foam, lace * smoothstep(0.50, 0.78, texture(foam_tex, p * 0.12 + vec2(t * 0.012, -t * 0.008)).r) * 0.75);
+	}
+	float rel = v_wave / max(wave_amp * 2.0, 0.05);
 	float surf = smoothstep(0.30, 0.85, rel) * smoothstep(0.15, 0.5, de) * (1.0 - smoothstep(1.2, 3.2, de));
 	foam = clamp(foam + surf * (0.35 + 0.5 * foam_boost) * (0.5 + 0.5 * breakup), 0.0, 1.0);
 
@@ -248,14 +234,7 @@ void fragment() {
 	float calm = mix(0.35, 1.0, smoothstep(0.0, 3.0, de));
 	// wind gusts: slow patches of rougher and calmer water travelling over the sea (breaks the uniform look)
 	float gust = 0.55 + 0.9 * vnoise(p * 0.02 + vec2(t * 0.025, -t * 0.018));
-	vec2 sl = v_slope * 1.4;
-	if (quality >= 1) {
-		sl += swell_slope(p, t, dist) * wave_strength * calm * (0.35 + 0.9 * chop) * mix(0.8, 1.25, gust - 0.55);
-	}
-	vec2 rp = vec2(0.0);
-	if (quality >= 2) {
-		rp = ripple_slope(p, t, dist) * ripple_strength * 0.10 * calm * gust;
-	}
+	vec2 sl = ocean_slope_at(rest, wave_time, wave_amp, dist, quality) * calm + v_wk;
 	// section 3: circular waves, ripples round bodies and wakes (world/WaterEffects.gd)
 	vec3 wfx = vec3(0.0);
 	if (!below && dist < 160.0 && fx_count + rg_count > 0) {
@@ -264,17 +243,14 @@ void fragment() {
 	}
 	float slope_len = length(sl);
 
-	// white caps: steep crests break into foam (more of them in rough weather)
-	float cap_lo = mix(0.085, 0.04, foam_boost);
-	float cap_noise = 0.6;
-	if (quality >= 1) {
-		cap_noise = vnoise(p * 1.7 + vec2(t * 0.4, -t * 0.3));
+	float density = max(v_crest * smoothstep(0.06, 0.30, wave_amp) * smoothstep(1.0, 4.0, de) * (0.95 + 0.4 * foam_boost), dyn_density(p));
+	vec2 bump = vec2(0.0);
+	if (density > 0.02) {
+		foam = max(foam, foam_shape(rest, wave_time, clamp(density, 0.0, 1.0), dist, bump));
 	}
-	float caps = smoothstep(cap_lo, cap_lo + 0.075, slope_len) * smoothstep(0.35, 0.75, cap_noise) * whitecaps * (1.0 + foam_boost);
-	caps *= smoothstep(1.5, 5.0, de) * (1.0 - smoothstep(60.0, 260.0, dist));
-	foam = clamp(foam + caps * 0.75 + wfx.z, 0.0, 1.0);
+	foam = clamp(foam + wfx.z, 0.0, 1.0);
 
-	vec3 n_world = sg_dir(vec3(-(sl.x + rp.x), 1.0, -(sl.y + rp.y)), vec3(0.0, 1.0, 0.0));
+	vec3 n_world = sg_dir(vec3(-sl.x, 1.0, -sl.y), vec3(0.0, 1.0, 0.0));
 	n_world = sg_dir(mix(n_world, vec3(0.0, 1.0, 0.0), foam * 0.8), vec3(0.0, 1.0, 0.0));
 	vec3 nrm = sg_dir((VIEW_MATRIX * vec4(n_world, 0.0)).xyz, vec3(0.0, 0.0, 1.0));
 	if (below) {
@@ -291,10 +267,21 @@ void fragment() {
 	float sun_up = smoothstep(-0.05, 0.25, sd.y);
 	float sss = pow(clamp(dot(-v_world, sd) * 0.5 + 0.5, 0.0, 1.0), 3.0) * smoothstep(0.03, 0.14, slope_len) * sun_up;
 	col += sh * sss * 0.35 * (1.0 - foam) * smoothstep(1.0, 6.0, de) * (1.0 - weather_gray * 0.6);
+	// emerald light shining through the thin wave crests (strongest looking toward the sun)
+	float crest_k = smoothstep(0.45, 0.95, rel);
+	float fwd = pow(clamp(dot(-v_world, sd), 0.0, 1.0), 3.0);
+	col += vec3(0.02, 0.20, 0.20) * (0.25 + 0.75 * fwd) * crest_k * sun_up * (1.0 - foam) * (1.0 - weather_gray * 0.6) * smoothstep(1.0, 5.0, de);
 
 	// sky colour mirrored at grazing angles (horizon_color follows the sky: day / dusk / night) + slow colour patches in the deep water
-	vec3 sky_col = mix(horizon_color * 1.05, horizon_color * vec3(0.55, 0.72, 1.1), clamp(ndv * 1.4, 0.0, 1.0));
-	col = mix(col, sky_col, clamp(fres * 0.65 * mirror_boost, 0.0, 0.85) * (1.0 - foam) * smoothstep(0.3, 2.0, de));
+	vec3 r_world = reflect(-v_world, n_world);
+	float refl_up = sqrt(clamp(r_world.y, 0.0, 1.0));                      // the higher the mirrored ray looks, the deeper blue the sky
+	float wave_ao = clamp(0.55 + 0.45 * (n_world.y * 0.5 + 0.5), 0.45, 1.0);   // wave troughs and shielded slopes see less skylight
+	vec3 sky_col = mix(horizon_color * 1.05, horizon_color * vec3(0.42, 0.62, 1.15), refl_up) * wave_ao;
+	// the sunrise / sunset band is mirrored in the water, on the sun's side (same twilight curve as DayNightCycle's dusk_k)
+	float dusk_s = exp(-pow((sd.y + 0.02) / 0.15, 2.0));
+	float sun_side = pow(clamp(dot(normalize(r_world.xz + vec2(0.0001)), normalize(sd.xz + vec2(0.0001))) * 0.5 + 0.5, 0.0, 1.0), 3.0);
+	sky_col = mix(sky_col, vec3(1.0, 0.48, 0.20) * wave_ao, clamp(dusk_s * sun_side * (1.0 - refl_up) * 0.70, 0.0, 0.7) * (1.0 - weather_gray * 0.6));
+	col = mix(col, sky_col, clamp(fres * 0.65 * mirror_boost * sky_blend, 0.0, 0.85) * (1.0 - foam) * smoothstep(0.3, 2.0, de));
 	col *= mix(1.0, 0.88 + 0.2 * vnoise(p * 0.012 + vec2(t * 0.01, 0.0)), smoothstep(2.0, 7.0, de));
 
 	float alpha = clamp(de / 0.25, 0.0, 1.0) * mix(0.35, 0.96, smoothstep(0.0, 2.0, de));
@@ -305,12 +292,13 @@ void fragment() {
 	}
 
 	// ---- sun glitter (weaker under cloud)
-	vec3 r_world = reflect(-v_world, n_world);
 	float rs = max(dot(r_world, sd), 0.0) * step(0.0, r_world.y);
-	float lobe = pow(rs, 160.0) * 0.55 + pow(rs, 1800.0) * 4.0;
+	float far_k = smoothstep(80.0, 700.0, dist);   // far away the glitter lane gets broader and silkier (no shimmer)
+	float lobe = pow(rs, mix(160.0, 70.0, far_k)) * mix(0.55, 0.75, far_k) + pow(rs, mix(1800.0, 420.0, far_k)) * mix(4.0, 2.2, far_k);
 	float spark = 0.55 + 0.45 * vnoise(p * 2.6 + vec2(t * 0.9, t * 0.6));
 	float clear_sky = (1.0 - weather_gray * 0.85) * (below ? 0.0 : 1.0);
-	vec3 glitter = sun_glint_color * lobe * spark * sun_up * glitter_strength * (1.0 - foam) * clear_sky;
+	vec3 glint_c = mix(sun_glint_color, vec3(1.0, 0.50, 0.22), 1.0 - smoothstep(0.02, 0.30, sd.y));   // the glitter path turns orange / red with the low sun
+	vec3 glitter = glint_c * lobe * spark * sun_up * glitter_strength * (1.0 - foam) * clear_sky;
 	alpha = max(alpha, clamp(lobe * 1.5 * sun_up * glitter_strength * clear_sky, 0.0, 1.0));
 
 	// ---- wet film on the sand just behind the water's edge
@@ -322,16 +310,25 @@ void fragment() {
 	if (fx_debug > 0.5) {
 		ALBEDO = mix(ALBEDO, vec3(1.0, 0.1, 0.1), wfx_debug_mask(p) * 0.8);
 	}
-	ROUGHNESS = mix(mix(0.22, 0.04, wf), 0.9, foam);
+	// low roughness = the engine mirrors the real sky radiance (clouds, day / night) with its own Fresnel; far away it gets blurrier (no shimmer)
+	float rough_far = smoothstep(150.0, 900.0, dist);
+	float r_water = mix(0.035 + 0.07 * weather_gray + 0.05 * foam_boost, 0.30, rough_far);
+	ROUGHNESS = mix(mix(0.22, r_water, wf), 0.9, foam);
 	SPECULAR = 0.5 + 0.5 * mirror_boost;
 	METALLIC = 0.0;
 
-	// ---- far away: haze, then melt into the horizon colour so the end of the mesh / camera range never shows
+	// ---- far away: only a light haze. The old "melt into the horizon colour" (the water turned opaque beyond fade_start) is removed:
+	// the far sea keeps its own transparency, so there is no solid band at the sea limit and the far trees / land stay visible.
 	float haze = (1.0 - exp(-dist * 0.00045)) * 0.30;
-	float f = smoothstep(fade_start, fade_end, dist);
-	ALBEDO *= (1.0 - f);
-	EMISSION = glitter * (1.0 - f) + horizon_color * (haze * (1.0 - f) * 0.5 + f);
-	ALPHA = mix(alpha, 1.0, f);
+	// far water takes the horizon colour (colour only: ALPHA stays, so far trees / land still show) instead of staying dark blue = black at a distance
+	float far_f = smoothstep(fade_start, fade_end, dist);
+	ALBEDO *= (1.0 - far_f);
+	EMISSION = glitter * (1.0 - far_f) + horizon_color * (haze * (1.0 - far_f) * 0.5 + far_f);
+	vec4 br = boat_reflection(w_pos, reflect(-v_world, sg_dir(mix(vec3(0.0, 1.0, 0.0), n_world, 0.9), vec3(0.0, 1.0, 0.0))));
+	float br_k = br.a * clamp(0.30 + fres * 2.0, 0.0, 0.80) * (1.0 - foam) * (below ? 0.0 : 1.0);
+	ALBEDO *= 1.0 - br_k;
+	EMISSION += br.rgb * br_k * 0.34;
+	ALPHA = max(alpha, br_k);
 	// glitch protection: no NaN / inf colour or alpha leaves this shader
 	ALBEDO = sg_col(ALBEDO, vec3(0.0), 4.0);
 	EMISSION = sg_col(EMISSION, horizon_color, 16.0);

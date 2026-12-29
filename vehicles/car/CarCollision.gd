@@ -37,6 +37,168 @@ func _add_belly(body: Node, x0: float, x1: float, y0: float, y1: float, z0: floa
 	body.add_child(cs)
 
 
+## Fitted body shapes (see _build_collision). SLICES convex hulls, each made of at most ~36 points: cheap for the physics engine, and no
+## per-frame cost. Switch FIT_SHAPES off to get the old box + wedge back.
+const FIT_SHAPES := true
+const FIT_SLICES := 8
+const FIT_ZCELLS := 16        # 2 cells per slice; a slice also takes the first cell of the next one, so the pieces overlap and leave no gap
+const FIT_YBINS := 6
+const FitBank = preload("res://boot/MeshBank.gd")   # the cut result is "baked" (read ready on every run after the first): see _add_fit_shapes
+const FIT_MAX_SAMPLES := 4500  # vertices looked at (the rest is skipped evenly): the car is built in a few ms, no hitch when it spawns
+
+
+## A mesh that belongs to the car body (not a wheel, not a loose part: those have their own shapes).
+func _is_body_mesh(mi: Node) -> bool:
+	var n: Node = mi
+	while n != null and n != self:
+		var nm := String(n.name)
+		if nm.begins_with("tire") or nm.begins_with("Rim") or nm.begins_with("brake") or nm.begins_with("Brake") or nm.begins_with("Wheel") or (nm.begins_with("Part_") and not CarDamage.stays_in_body(car_id, nm)) or CarDamage.skips_body(car_id, nm):
+			return false
+		n = n.get_parent()
+	return true
+
+
+## Cuts the body mesh into FIT_SLICES convex hulls (extreme left / right points per height band and length cell) and adds them to the chassis.
+## Returns false (nothing added) when the model gives too few vertices: the caller then builds the old box + wedge.
+func _add_fit_shapes(body: Node, lo: Vector3, hi: Vector3, y_low: float, hood_zc: float, hood_top: float) -> bool:
+	var length := hi.z - lo.z
+	var height := hi.y - y_low
+	if length < 1.0 or height < 0.3:
+		return false
+	var meshes: Array = []
+	var total := 0
+	for node in _model.find_children("*", "MeshInstance3D", true, false):
+		var mi := node as MeshInstance3D
+		if mi == null or mi.mesh == null or not _is_body_mesh(mi):
+			continue
+		meshes.append(mi)
+		for sf in mi.mesh.get_surface_count():
+			total += mi.mesh.surface_get_array_len(sf)
+	if total < 200:
+		return false
+	# BAKED: same meshes + same transforms + same bounds = same slices. surface_get_arrays below forces a GPU sync for EVERY mesh (on the phone
+	# 280+ of them = 40 s of loading screen), so the finished slices are read from MeshBank and the arrays are not touched at all.
+	var bkey := ""
+	var sigs := PackedStringArray()
+	for mi0 in meshes:
+		var am := (mi0 as MeshInstance3D).mesh as ArrayMesh
+		if am == null:
+			sigs.clear()
+			break
+		sigs.append(FitBank.mesh_sig(am) + "@" + FitBank.xf_str(_rel(mi0 as Node3D)))
+	if not sigs.is_empty():
+		bkey = FitBank.hash_of("fit1|" + "|".join(sigs) + "|" + FitBank.vec_str(lo) + "|" + FitBank.vec_str(hi) + "|" + _fk(y_low) + "|" + _fk(hood_zc) + "|" + _fk(hood_top) \
+			+ "|%d,%d,%d,%d|%s,%s,%s" % [FIT_SLICES, FIT_ZCELLS, FIT_YBINS, FIT_MAX_SAMPLES, _fk(CHAMFER_LEN), _fk(CHAMFER_SLOPE), _fk(CHAMFER_MAX_RISE)])
+		var hit: Variant = FitBank.fetch("car_fit", bkey)
+		if hit != null:
+			var hd: Dictionary = hit
+			if not bool(hd.get("ok", false)):
+				return false
+			return _fit_make_shapes(body, hd["slices"])
+	var stride := maxi(1, total / FIT_MAX_SAMPLES)
+	var cells := FIT_ZCELLS * FIT_YBINS
+	var mnx := PackedFloat32Array()
+	var mxx := PackedFloat32Array()
+	var mnp := PackedVector3Array()
+	var mxp := PackedVector3Array()
+	mnx.resize(cells)
+	mxx.resize(cells)
+	mnp.resize(cells)
+	mxp.resize(cells)
+	mnx.fill(INF)
+	mxx.fill(-INF)
+	var used := 0
+	for mi in meshes:
+		var xf := _rel(mi as Node3D)
+		var m: Mesh = (mi as MeshInstance3D).mesh
+		for sf in m.get_surface_count():
+			var arr: Array = m.surface_get_arrays(sf)
+			if arr.size() <= Mesh.ARRAY_VERTEX or not (arr[Mesh.ARRAY_VERTEX] is PackedVector3Array):
+				continue
+			var verts: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
+			var i := 0
+			while i < verts.size():
+				var pv: Vector3 = xf * verts[i]
+				i += stride
+				if pv.y > hi.y + 0.05 or pv.z < lo.z - 0.05 or pv.z > hi.z + 0.05:
+					continue
+				pv.y = maxf(pv.y, maxf(y_low, _belly_floor(pv.z)))   # nothing hangs below the belly line (it rises at the nose / tail)
+				if pv.z > hood_zc:
+					pv.y = minf(pv.y, hood_top)   # under the hood's own shape
+				var zi := clampi(int((pv.z - lo.z) / length * float(FIT_ZCELLS)), 0, FIT_ZCELLS - 1)
+				var yi := clampi(int((pv.y - y_low) / height * float(FIT_YBINS)), 0, FIT_YBINS - 1)
+				var k := zi * FIT_YBINS + yi
+				if pv.x < mnx[k]:
+					mnx[k] = pv.x
+					mnp[k] = pv
+				if pv.x > mxx[k]:
+					mxx[k] = pv.x
+					mxp[k] = pv
+				used += 1
+	if used < 150:
+		if bkey != "":
+			FitBank.put("car_fit", bkey, {"ok": false})
+		return false
+	var per := FIT_ZCELLS / FIT_SLICES
+	var slices: Array = []
+	for sl in FIT_SLICES:
+		var c0 := sl * per
+		var c1 := mini(c0 + per, FIT_ZCELLS - 1)   # + the first cell of the next slice
+		var pts := PackedVector3Array()
+		for zi in range(c0, c1 + 1):
+			for yi in FIT_YBINS:
+				var k := zi * FIT_YBINS + yi
+				if mnx[k] != INF:
+					pts.append(mnp[k])
+					if mxp[k] != mnp[k]:
+						pts.append(mxp[k])
+		if pts.size() < 6:
+			# nothing (or almost nothing) of the mesh in this stretch: the old footprint box for it, so the car never has a hole
+			var z0 := lo.z + length * float(c0) / float(FIT_ZCELLS)
+			var z1 := lo.z + length * float(c1 + 1) / float(FIT_ZCELLS)
+			var top := minf(lerpf(y_low, hi.y, 0.62), hood_top) if z0 >= hood_zc else lerpf(y_low, hi.y, 0.62)
+			var yb := maxf(y_low, _belly_floor((z0 + z1) * 0.5))
+			for x in [lo.x, hi.x]:
+				for z in [z0, z1]:
+					pts.append(Vector3(x, yb, z))
+					pts.append(Vector3(x, maxf(top, yb + 0.1), z))
+		# a flat piece (e.g. all points clamped under the hood) is no valid hull: give it some thickness
+		var bmin := Vector3(INF, INF, INF)
+		var bmax := Vector3(-INF, -INF, -INF)
+		for pp in pts:
+			bmin = bmin.min(pp)
+			bmax = bmax.max(pp)
+		if bmax.y - bmin.y < 0.1:
+			var y2 := bmin.y - 0.12 if bmin.y - 0.12 >= y_low else bmax.y + 0.12
+			for x in [bmin.x, bmax.x]:
+				for z in [bmin.z, bmax.z]:
+					pts.append(Vector3(x, y2, z))
+		slices.append(pts)
+	if bkey != "":
+		FitBank.put("car_fit", bkey, {"ok": true, "slices": slices})
+	return _fit_make_shapes(body, slices)
+
+
+## One convex hull per slice (the points come from the live cut or from the baked bank).
+func _fit_make_shapes(body: Node, slices: Array) -> bool:
+	var made := 0
+	for sl in slices.size():
+		var shp := ConvexPolygonShape3D.new()
+		shp.points = slices[sl] as PackedVector3Array
+		var cs := CollisionShape3D.new()
+		cs.name = "BodyFit%d" % sl
+		cs.shape = shp
+		body.add_child(cs)
+		made += 1
+	return made > 0
+
+
+## Number -> bank key text (INF = "no hood": roundi of INF is garbage).
+static func _fk(v: float) -> String:
+	return "i" if is_inf(v) else str(FitBank._q(v))
+
+
+
 func _build_collision() -> void:
 	var body := RigidBody3D.new()
 	body.name = "CarChassis"
@@ -78,29 +240,35 @@ func _build_collision() -> void:
 	var hood_pat := CarDamage.hood_pattern(car_id)   # the hood has its own shape (Nissan / BMW: Part_Hood, Supra: Hood)
 	var hood: Node3D = _model.find_child(hood_pat, true, false) as Node3D if hood_pat != "" else null
 	var hb := _aabb_of(hood) if hood != null else AABB()
+	var hood_zc := INF       # where the hood starts (car z); the body shapes stay under the hood's underside from here on
+	var hood_top := INF
 	if hood != null and hb.size.length() > 0.1 and hb.position.z > lo.z + 1.0 and hb.position.y > y_low + 0.2:
-		var zc := hb.position.z
-		_add_belly(body, lo.x, hi.x, y_low, belt, lo.z, zc, true, false)
-		var top := minf(hb.position.y, belt)
-		_add_belly(body, lo.x, hi.x, y_low, top, zc, hi.z, false, true)
-	else:
-		_add_belly(body, lo.x, hi.x, y_low, belt, lo.z, hi.z, true, true)
-	# cabin: convex wedge up to the real roof height
-	var cab := CollisionShape3D.new()
-	var hull := ConvexPolygonShape3D.new()
-	var hw := (hi.x - lo.x) * 0.5
-	var cx := (lo.x + hi.x) * 0.5
-	var zl := hi.z - lo.z
-	var zf := lo.z + zl * 0.72   # windscreen base
-	var zr := lo.z + zl * 0.18   # rear window base
-	var zf2 := lo.z + zl * 0.55
-	var zr2 := lo.z + zl * 0.30
-	var w1 := hw * 0.88
-	hull.points = PackedVector3Array([
-		Vector3(cx - hw, belt, zf), Vector3(cx + hw, belt, zf), Vector3(cx - hw, belt, zr), Vector3(cx + hw, belt, zr),
-		Vector3(cx - w1, hi.y, zf2), Vector3(cx + w1, hi.y, zf2), Vector3(cx - w1, hi.y, zr2), Vector3(cx + w1, hi.y, zr2)])
-	cab.shape = hull
-	body.add_child(cab)
+		hood_zc = hb.position.z
+		hood_top = minf(hb.position.y, belt)
+	# the body = a few convex pieces cut from the REAL mesh (slices along the car): the shape follows the roof line, the tapering sides and
+	# the rounded ends, so a bullet / the player / another car touches the car where it really is. Old box + wedge only as a fallback.
+	if not (FIT_SHAPES and _add_fit_shapes(body, lo, hi, y_low, hood_zc, hood_top)):
+		if hood_zc != INF:
+			_add_belly(body, lo.x, hi.x, y_low, belt, lo.z, hood_zc, true, false)
+			_add_belly(body, lo.x, hi.x, y_low, hood_top, hood_zc, hi.z, false, true)
+		else:
+			_add_belly(body, lo.x, hi.x, y_low, belt, lo.z, hi.z, true, true)
+		# cabin: convex wedge up to the real roof height
+		var cab := CollisionShape3D.new()
+		var hull := ConvexPolygonShape3D.new()
+		var hw := (hi.x - lo.x) * 0.5
+		var cx := (lo.x + hi.x) * 0.5
+		var zl := hi.z - lo.z
+		var zf := lo.z + zl * 0.72   # windscreen base
+		var zr := lo.z + zl * 0.18   # rear window base
+		var zf2 := lo.z + zl * 0.55
+		var zr2 := lo.z + zl * 0.30
+		var w1 := hw * 0.88
+		hull.points = PackedVector3Array([
+			Vector3(cx - hw, belt, zf), Vector3(cx + hw, belt, zf), Vector3(cx - hw, belt, zr), Vector3(cx + hw, belt, zr),
+			Vector3(cx - w1, hi.y, zf2), Vector3(cx + w1, hi.y, zf2), Vector3(cx - w1, hi.y, zr2), Vector3(cx + w1, hi.y, zr2)])
+		cab.shape = hull
+		body.add_child(cab)
 	_add_part_shapes(body, y_low)
 	# wheel mounts (car space): hub height when the springs carry the car = WHEEL_R, so the tyres touch y = 0
 	var hz := real_wheelbase * 0.5
@@ -125,11 +293,11 @@ func _add_part_shapes(body: RigidBody3D, floor_y: float = 0.30) -> void:
 			var mi := n as MeshInstance3D
 			if mi == null or mi.mesh == null:
 				continue
-			var hull := mi.mesh.create_convex_shape(true, true) as ConvexPolygonShape3D
-			if hull == null:
+			var hull_pts: PackedVector3Array = FitBank.hull_points(mi.mesh)   # baked
+			if hull_pts.is_empty():
 				continue
 			var xf := _rel(mi)
-			for v in hull.points:
+			for v in hull_pts:
 				var pv: Vector3 = xf * v
 				pv.y = maxf(pv.y, maxf(floor_y, _belly_floor(pv.z)))   # nothing of a part's shape hangs below the belly line (which rises at the nose / tail): it would hit the ground / bumps where there is no model
 				pts.append(pv)
@@ -161,7 +329,7 @@ func _body_bounds() -> AABB:
 		var n: Node = mi
 		while n != null and n != self:
 			var nm := String(n.name)
-			if nm.begins_with("tire") or nm.begins_with("Rim") or nm.begins_with("brake") or nm.begins_with("Brake") or nm.begins_with("Wheel") or nm.begins_with("Part_") or CarDamage.skips_body(car_id, nm):   # Part_* (bumper / step / hood / mirrors) get their own shapes
+			if nm.begins_with("tire") or nm.begins_with("Rim") or nm.begins_with("brake") or nm.begins_with("Brake") or nm.begins_with("Wheel") or (nm.begins_with("Part_") and not CarDamage.stays_in_body(car_id, nm)) or CarDamage.skips_body(car_id, nm):   # Part_* (bumper / step / hood / mirrors) get their own shapes
 				skip = true
 				break
 			n = n.get_parent()

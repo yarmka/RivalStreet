@@ -30,6 +30,8 @@ var _cv: float = 0.0           # its angular velocity
 var _cf: float = 0.0           # chest angle filtered (shoulders trail it)
 var _pf: float = 0.0           # chest angle filtered slower (pelvis lags it)
 var _w: float = 0.0            # fade weight 0..1
+var _head: float = 0.0         # head heading (rad, same scale as _c): quicker than the chest
+var _last_yaw: float = NAN     # remote body: its yaw at the previous frame
 var _peak: float = 0.0         # biggest signed error of the turn in progress
 var _recover_t: float = -1.0
 
@@ -56,6 +58,8 @@ func reset() -> void:
 	_cf = 0.0
 	_pf = 0.0
 	_w = 0.0
+	_head = 0.0
+	_last_yaw = NAN
 	_peak = 0.0
 	_recover_t = -1.0
 	if _mod != null:
@@ -115,6 +119,21 @@ func lean_extra() -> float:
 	return -T.TURN_RECOVER_LEAN * sin(PI * clampf(_recover_t / maxf(T.TURN_RECOVER_TIME, 0.05), 0.0, 1.0))
 
 
+# ------------------------------------------------------------------ remote body
+## A puppet has no stick input: the same spring is driven by how fast its (synced) body yaw is turning. Call before frame_step().
+func puppet_step(delta: float, yaw: float, gait: float) -> void:
+	if delta <= 0.0:
+		return
+	var rate: float = 0.0 if is_nan(_last_yaw) else angle_difference(_last_yaw, yaw) / delta
+	_last_yaw = yaw
+	_tick = Engine.get_physics_frames()
+	_gait = gait
+	var st := String(_p.get("_last_state"))
+	_blocked_now = st.begins_with("idle_turn") or st == "roll" or _p.has_meta("car_clip") or _p.has_meta("in_heli")
+	_can_twist = not _blocked_now and not _flag("weapon_aim") and st != "strafe" and bool(_p.get_meta("grounded", false))
+	_err = clampf(rate * T.TURN_PUPPET_LEAD_SECS, -PI * 0.5, PI * 0.5) if _can_twist else 0.0
+
+
 # ------------------------------------------------------------------ every rendered frame: spring + modifier
 func frame_step(delta: float) -> void:
 	if _mod == null:
@@ -128,6 +147,7 @@ func frame_step(delta: float) -> void:
 		_cv = 0.0
 		_cf = 0.0
 		_pf = 0.0
+		_head = 0.0
 		_recover_t = -1.0
 		_w = move_toward(_w, 0.0, T.TURN_FADE_OUT * dt)
 		_push()
@@ -152,6 +172,7 @@ func frame_step(delta: float) -> void:
 		_c = clampf(_c + _cv * h, -hard, hard)
 	_cf = lerpf(_cf, _c, 1.0 - exp(-T.TURN_SHOULDER_LAG * dt))
 	_pf = lerpf(_pf, _c, 1.0 - exp(-T.TURN_PELVIS_LAG * dt))
+	_head = lerpf(_head, target, 1.0 - exp(-T.TURN_HEAD_SPEED * dt))
 	if _recover_t >= 0.0:
 		_recover_t += dt
 		if _recover_t >= T.TURN_RECOVER_TIME:
@@ -163,8 +184,10 @@ func _push() -> void:
 	var pelvis: float = _pf * T.TURN_PELVIS_SHARE
 	var rest: float = _c - pelvis                       # what the spine chain still has to add so the chest reaches _c
 	var shoulder: float = (_cf - _c) * T.TURN_SHOULDER_TRAIL
-	_mod.call("set_angles", pelvis, rest, shoulder, 0.0, _w)
-	_mod.active = _w > 0.002 and (absf(_c) > 0.0008 or absf(_cv) > 0.001)
+	var head_max: float = deg_to_rad(T.TURN_HEAD_MAX_DEG)
+	var head: float = clampf((_head - _c) * T.TURN_HEAD_SHARE, -head_max, head_max)
+	_mod.call("set_angles", pelvis, rest, shoulder, head, _w)
+	_mod.active = _w > 0.002 and (absf(_c) > 0.0008 or absf(_cv) > 0.001 or absf(head) > 0.0008)
 
 
 # ------------------------------------------------------------------ helpers

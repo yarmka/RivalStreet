@@ -10,6 +10,10 @@ func _flush_save() -> void:
 	pass
 
 
+func _show_toast(_msg: String) -> void:
+	pass
+
+
 func _refresh_all() -> void:
 	pass
 

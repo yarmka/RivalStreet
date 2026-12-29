@@ -14,6 +14,13 @@ const PREV_PATH := "user://rivalstreet_errors_prev.log"
 const OUT_NAME := "logs rivalstreet.txt"
 const MAX_ENTRIES: int = 3000
 const MAX_FILE_BYTES: int = 200 * 1024 * 1024   # only a safety stop for the disk (an error every frame for hours)
+# PERF: the same kind|where|msg is written in full only DUP_FREE times; after that one "[REPEAT]" summary line per DUP_INTERVAL_S (with the
+# count) instead of formatting + writing + flushing every occurrence. Plain warnings/errors are flushed by the watchdog every FLUSH_INTERVAL_S;
+# SCRIPT / SHADER errors, STALL and BREADCRUMB are flushed at once (a native crash right after them must not lose them).
+const DUP_FREE: int = 20
+const DUP_INTERVAL_S: float = 1.0
+const FLUSH_INTERVAL_S: float = 0.5
+const MAX_DUP_KEYS: int = 4000
 
 static var instance: ErrorLog = null
 static var had_prev: bool = false          # a log of a previous session exists (the game was closed / crashed)
@@ -29,6 +36,10 @@ var _wd: Thread = null
 var _wd_stop: bool = false
 
 var _mutex := Mutex.new()
+var _dup: Dictionary = {}            # key -> [total, last_write_t, pending, kind, where, msg]  (repeat throttle)
+var _pending_n: int = 0              # keys with pending (suppressed) repeats not yet summarised in the file
+var _dirty: bool = false             # written but not flushed yet
+var _last_flush_t: float = 0.0
 var _entries: Array[Dictionary] = []
 var _index: Dictionary = {}          # key -> position in _entries
 var _errors: int = 0                 # occurrences (not merged)
@@ -103,6 +114,7 @@ func _watchdog() -> void:
 			stall_logged = false
 		last_frame = f
 		var now: float = float(Time.get_ticks_msec()) / 1000.0
+		_flush_tick(now)
 		var line: String = "t=%.1fs frames=%d stalled=%.1fs fps=%d ram=%dMB vram=%dMB objects=%d nodes=%d | last step: %s (%.1fs ago)" % [now, f, same * 0.5, int(Engine.get_frames_per_second()), int(OS.get_static_memory_usage() / 1048576), int(Performance.get_monitor(Performance.RENDER_VIDEO_MEM_USED) / 1048576.0), int(Performance.get_monitor(Performance.OBJECT_COUNT)), int(Performance.get_monitor(Performance.OBJECT_NODE_COUNT)), _crumb, now - _crumb_t]
 		var hb := FileAccess.open(HB_PATH, FileAccess.WRITE)
 		if hb != null:
@@ -112,7 +124,7 @@ func _watchdog() -> void:
 			stall_logged = true
 			_mutex.lock()
 			_seq += 1
-			_persist("#%d [STALL] the game stopped drawing frames | %s\n\n" % [_seq, line])
+			_persist("#%d [STALL] the game stopped drawing frames | %s\n\n" % [_seq, line], true)
 			_mutex.unlock()
 
 
@@ -140,7 +152,7 @@ func _log_error(function: String, file: String, line: int, code: String, rationa
 		_crumb = msg
 		_crumb_t = now
 		_seq += 1
-		_persist("#%d [BREADCRUMB] %s (+%.1fs) | %s\n\n" % [_seq, Time.get_datetime_string_from_system(), now, msg])
+		_persist("#%d [BREADCRUMB] %s (+%.1fs) | %s\n\n" % [_seq, Time.get_datetime_string_from_system(), now, msg], true)
 		_mutex.unlock()
 		_busy = false
 		return
@@ -150,13 +162,7 @@ func _log_error(function: String, file: String, line: int, code: String, rationa
 	else:
 		_errors += 1
 	var date: String = Time.get_datetime_string_from_system()
-	var bt: String = ""
-	for b in script_backtraces:
-		if b != null and not b.is_empty():
-			bt += b.format() + "\n"
-	_seq += 1
-	var hint: String = _hint(kind, msg, where)
-	_persist(_format_occurrence(_seq, kind, date, now, where, msg, bt.strip_edges(), hint, _context(now)))   # EVERY occurrence goes to the file
+	# the on-screen list / summary still merges and counts EVERY occurrence (cheap); only the file write is throttled
 	if _index.has(key):
 		var e: Dictionary = _entries[int(_index[key])]
 		e["n"] = int(e["n"]) + 1
@@ -165,7 +171,34 @@ func _log_error(function: String, file: String, line: int, code: String, rationa
 		_dropped += 1
 	else:
 		_index[key] = _entries.size()
-		_entries.append({"kind": kind, "msg": msg, "where": where, "n": 1, "first": now, "last": now, "date": date, "hint": hint})
+		_entries.append({"kind": kind, "msg": msg, "where": where, "n": 1, "first": now, "last": now, "date": date, "hint": _hint(kind, msg, where)})
+	# PERF: repeat throttle. After DUP_FREE occurrences of the same key nothing is formatted or written here (no backtrace / hint / context
+	# string): _flush_tick writes one summary line per second with the count.
+	if _dup.has(key):
+		var d: Array = _dup[key]
+		d[0] = int(d[0]) + 1
+		if int(d[0]) > DUP_FREE:
+			if int(d[2]) == 0:
+				_pending_n += 1
+			d[2] = int(d[2]) + 1
+			_mutex.unlock()
+			_busy = false
+			return
+	elif _dup.size() < MAX_DUP_KEYS:
+		_dup[key] = [1, now, 0, kind, where, msg]
+	else:
+		_dup.clear()   # safety: a flood of different messages must not grow this forever (pending counts of old keys are dropped)
+		_pending_n = 0
+	if _dup.has(key):
+		(_dup[key] as Array)[1] = now
+	var bt: String = ""
+	for b in script_backtraces:
+		if b != null and not b.is_empty():
+			bt += b.format() + "\n"
+	_seq += 1
+	var hint: String = _hint(kind, msg, where)
+	var urgent: bool = kind == "SCRIPT ERROR" or kind == "SHADER ERROR"
+	_persist(_format_occurrence(_seq, kind, date, now, where, msg, bt.strip_edges(), hint, _context(now)), urgent)   # the first DUP_FREE occurrences go to the file in full
 	_mutex.unlock()
 	_busy = false
 
@@ -174,12 +207,55 @@ func _log_message(_message: String, _error: bool) -> void:
 	pass
 
 
-func _persist(text: String) -> void:
+## Called with _mutex held. force_flush = flush now (SCRIPT/SHADER error, STALL, BREADCRUMB); else the watchdog flushes within FLUSH_INTERVAL_S.
+func _persist(text: String, force_flush: bool = false) -> void:
 	if _file == null or _bytes > MAX_FILE_BYTES:
 		return
 	_file.store_string(text)
-	_file.flush()
 	_bytes += text.length()
+	if force_flush:
+		_file.flush()
+		_dirty = false
+	else:
+		_dirty = true
+
+
+## Called with _mutex held: one "[REPEAT]" line for every key whose repeats were suppressed (at most once per DUP_INTERVAL_S per key).
+func _write_repeats(now: float, force: bool) -> void:
+	if _pending_n <= 0:
+		return
+	for k in _dup:
+		var d: Array = _dup[k]
+		if int(d[2]) <= 0 or (not force and now - float(d[1]) < DUP_INTERVAL_S):
+			continue
+		_seq += 1
+		_persist("#%d [REPEAT] %s (+%.1fs) | %s\n    %s\n    تكرار: %d مرة بالمجموع (+%d منذ آخر كتابة)\n\n" % [_seq, d[3], now, d[4], String(d[5]).replace("\n", "\n    "), int(d[0]), int(d[2])])
+		d[1] = now
+		d[2] = 0
+		_pending_n -= 1
+
+
+## Watchdog thread, every 500 ms: repeat summaries + the delayed flush.
+func _flush_tick(now: float) -> void:
+	_mutex.lock()
+	_write_repeats(now, false)
+	if _dirty and _file != null:
+		_file.flush()
+		_dirty = false
+	_mutex.unlock()
+
+
+## Writes every pending repeat summary and flushes. Called when the app goes to the background / closes (CrashGuard), so the tail of the log is never lost.
+static func flush_now() -> void:
+	var l: ErrorLog = instance
+	if l == null:
+		return
+	l._mutex.lock()
+	l._write_repeats(float(Time.get_ticks_msec()) / 1000.0, true)
+	if l._file != null:
+		l._file.flush()
+	l._dirty = false
+	l._mutex.unlock()
 
 
 static func _fmt_time(t: float) -> String:
@@ -247,6 +323,24 @@ static func counts() -> Dictionary:
 	return d
 
 
+## Performance warnings ([PERF] / [FPS SWING] / [CLEAN FPS]) logged since `since_s` (ticks seconds), as text lines. Used by the performance recording.
+static func perf_entries(since_s: float) -> PackedStringArray:
+	var out: PackedStringArray = PackedStringArray()
+	var l: ErrorLog = instance
+	if l == null:
+		return out
+	l._mutex.lock()
+	for e in l._entries:
+		var m: String = String(e["msg"])
+		if not (m.begins_with("[PERF") or m.begins_with("[FPS SWING") or m.begins_with("[TRACE") or m.begins_with("[CLEAN FPS")):
+			continue
+		if float(e["last"]) < since_s:
+			continue
+		out.append("+%.1fs x%d | %s" % [float(e["first"]) - since_s, int(e["n"]), m.replace("\n", " ")])
+	l._mutex.unlock()
+	return out
+
+
 ## The last `n` distinct entries as short text (for the list on screen).
 static func recent_text(n: int = 15) -> String:
 	var l: ErrorLog = instance
@@ -277,6 +371,9 @@ static func clear() -> void:
 	l._dropped = 0
 	l._bytes = 0
 	l._seq = 0
+	l._dup.clear()
+	l._pending_n = 0
+	l._dirty = false
 	l._file = FileAccess.open(CUR_PATH, FileAccess.WRITE)
 	l._mutex.unlock()
 

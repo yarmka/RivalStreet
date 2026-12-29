@@ -8,12 +8,25 @@ func _on_profile_changed() -> void:
 	var h: int = hash(PP.avatar_bytes)
 	if in_room and multiplayer.multiplayer_peer != null and h != _sent_hash and PP.avatar_bytes.size() > 0:
 		_sent_hash = h
-		_avatar.rpc(PP.avatar_bytes)
+		if PP.avatar_bytes.size() <= AVATAR_MAX_BYTES:
+			if multiplayer.is_server():
+				for pid in _authed:   # not to connections that did not authenticate yet
+					_avatar.rpc_id(pid, PP.avatar_bytes)
+			else:
+				_avatar.rpc_id(1, PP.avatar_bytes)
 
 
 @rpc("any_peer", "call_remote", "reliable", 9)
 func _avatar(bytes: PackedByteArray) -> void:
 	var id := multiplayer.get_remote_sender_id()
+	if multiplayer.is_server() and not _authed.has(id):
+		return
+	if bytes.is_empty() or bytes.size() > AVATAR_MAX_BYTES:   # checked BEFORE the JPG decode
+		return
+	var now := Time.get_ticks_msec()
+	if now - int(_avatar_last.get(id, -100000)) < AVATAR_MIN_GAP_MS:   # one picture decode per peer every 2 s at most
+		return
+	_avatar_last[id] = now
 	var tex := PP.texture_from_bytes(bytes)
 	if tex == null:
 		return
@@ -77,14 +90,18 @@ func _state(pos: Vector3, yaw: float, pname: String, snap: Array, cidx: int, dea
 func _state_c(b: PackedByteArray) -> void:
 	if b.size() < STATE_C_MIN or b.size() > STATE_C_MAX:
 		return
-	var u: Dictionary = _unpack_state(b)
+	var sender := multiplayer.get_remote_sender_id()
+	if multiplayer.is_server() and not _authed.has(sender):
+		return
+	var u: Dictionary = _unpack_state(b, sender)
 	if u.is_empty():
 		return
-	_state_in(multiplayer.get_remote_sender_id(), u["pos"], u["yaw"], "", u["snap"], u["cidx"], u["dead"], "", u["fall"], u["ts"], u["vel"], u["grounded"], u["vdy"])
+	_state_in(sender, u["pos"], u["yaw"], "", u["snap"], u["cidx"], u["dead"], "", u["fall"], u["ts"], u["vel"], u["grounded"], u["vdy"])
 
 
 const STATE_C_MIN := 44
-const STATE_C_MAX := 100
+const STATE_C_MAX := 110
+const ANIM_TEACH_EVERY_MS := 2000   # an animation name is re-sent in full this often (and the first 3 times): a lost packet is learned again
 
 
 static func _q16(v: float, scale: float) -> int:
@@ -96,12 +113,28 @@ static func _qu16(v: float, scale: float) -> int:
 
 
 ## Binary layout (little endian): u32 time ms | 3 x f32 position | s16 yaw | 3 x s16 velocity (cm/s) | s16 vdy (mm) | u8 flags (dead, grounded, fall 2 bits, aim, equipped, reloading) |
-## u8 colour | s16 gait | 2 x s16 strafe | 3 x u16 time scales | s16 pitch | u8 weapon index | u8 name length + animation state name.
+## u8 colour | s16 gait | 2 x s16 strafe | 3 x u16 time scales | s16 pitch | u8 weapon index | u8 animation id (1 byte, taught earlier).
+## Teaching form: the id byte is 255, followed by u8 id (255 = do not remember) | u8 name length | name. Sent the first 3 times a name is used and every 2 s.
 func _pack_state(pos: Vector3, yaw: float, snap: Array, cidx: int, dead: bool, fall: int, ts: float, vel: Vector3, grounded: bool, vdy: float) -> PackedByteArray:
 	var cur: String = String(snap[0]) if snap.size() > 0 else ""
-	var nb: PackedByteArray = cur.left(40).to_utf8_buffer()
+	var aid := 255
+	var teach := true
+	var tx = _anim_tx.get(cur)
+	var now := Time.get_ticks_msec()
+	if tx == null and _anim_tx.size() < 250:
+		tx = [_anim_tx.size(), 0, 0]
+		_anim_tx[cur] = tx
+	if tx != null:
+		aid = int(tx[0])
+		teach = int(tx[1]) < 3 or now - int(tx[2]) >= ANIM_TEACH_EVERY_MS
+		if teach:
+			tx[1] = int(tx[1]) + 1
+			tx[2] = now
+	var nb := PackedByteArray()
+	if teach:
+		nb = cur.to_utf8_buffer().slice(0, 60)
 	var b := PackedByteArray()
-	b.resize(STATE_C_MIN + nb.size())
+	b.resize(STATE_C_MIN + (2 + nb.size() if teach else 0))
 	b.encode_u32(0, int(ts * 1000.0) & 0xFFFFFFFF)
 	b.encode_float(4, pos.x)
 	b.encode_float(8, pos.y)
@@ -127,21 +160,47 @@ func _pack_state(pos: Vector3, yaw: float, snap: Array, cidx: int, dead: bool, f
 	b.encode_s16(40, _q16(float(snap[6]) if snap.size() > 6 else 0.0, 10000.0))
 	var wi: int = WeaponDB.index_of(String(snap[10])) if snap.size() > 10 else -1
 	b.encode_u8(42, wi if wi >= 0 and wi < 255 else 255)
-	b.encode_u8(43, nb.size())
-	for i in nb.size():
-		b.encode_u8(STATE_C_MIN + i, nb[i])
+	if teach:
+		b.encode_u8(43, 255)
+		b.encode_u8(STATE_C_MIN, aid)
+		b.encode_u8(STATE_C_MIN + 1, nb.size())
+		for i in nb.size():
+			b.encode_u8(STATE_C_MIN + 2 + i, nb[i])
+	else:
+		b.encode_u8(43, aid)
 	return b
 
 
 ## Back to the same values the full packet carries (the snapshot array has the layout of puppet_snapshot()). {} = broken packet.
-func _unpack_state(b: PackedByteArray) -> Dictionary:
-	var nlen: int = b.decode_u8(43)
-	if b.size() != STATE_C_MIN + nlen:
-		return {}
+func _unpack_state(b: PackedByteArray, sender: int = 0) -> Dictionary:
+	var tag: int = b.decode_u8(43)
+	var cur: String = ""
+	if tag == 255:   # teaching form: id + name
+		if b.size() < STATE_C_MIN + 2:
+			return {}
+		var aid: int = b.decode_u8(STATE_C_MIN)
+		var nlen: int = b.decode_u8(STATE_C_MIN + 1)
+		if b.size() != STATE_C_MIN + 2 + nlen:
+			return {}
+		cur = b.slice(STATE_C_MIN + 2, STATE_C_MIN + 2 + nlen).get_string_from_utf8()
+		if aid != 255:
+			var tbl: Dictionary = _anim_rx.get(sender, {})
+			tbl[aid] = cur
+			_anim_rx[sender] = tbl
+	else:   # just the id
+		if b.size() != STATE_C_MIN:
+			return {}
+		var known = _anim_rx.get(sender, {}).get(tag, null)
+		if known != null:
+			cur = String(known)
+		elif _anim_last.has(sender):
+			cur = String(_anim_last[sender])   # not taught yet (a lost packet): keep what he was doing
+		else:
+			return {}
+	_anim_last[sender] = cur
 	var flags: int = b.decode_u8(26)
 	var wi: int = b.decode_u8(42)
 	var wid: String = String(WeaponDB.LIST[wi]["id"]) if wi < WeaponDB.LIST.size() else "m4"
-	var cur: String = b.slice(STATE_C_MIN, STATE_C_MIN + nlen).get_string_from_utf8()
 	var snap: Array = [cur, float(b.decode_s16(28)) / 1000.0, Vector2(float(b.decode_s16(30)) / 1000.0, float(b.decode_s16(32)) / 1000.0),
 		float(b.decode_u16(34)) / 1000.0, float(b.decode_u16(36)) / 1000.0, float(b.decode_u16(38)) / 1000.0,
 		float(b.decode_s16(40)) / 10000.0, (flags & 16) != 0, (flags & 32) != 0, (flags & 64) != 0, wid]

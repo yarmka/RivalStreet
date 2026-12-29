@@ -117,9 +117,16 @@ static func apply(skel: Skeleton3D, id: StringName) -> MeshInstance3D:
 	return node
 
 
+static var _orig_cache: Dictionary = {}   # skin id -> PackedScene of its original glb
+
+
 ## الهيكل الأصلي: يضيف هيكل SWAT كأخ لهيكل Y Bot (نفس الأب)، بحجم f = نسبة ارتفاع Hips، ويُحرَّك بـ SwatRetarget.
 static func _apply_original(skel: Skeleton3D, holder: Node, id: StringName) -> MeshInstance3D:
-	var ps := load(String(SKINS[id]["orig_glb"])) as PackedScene
+	var ps: PackedScene = _orig_cache.get(id) as PackedScene   # held here: without it the glb (and its ~28 textures) is read from disk again for EVERY new SWAT cop (1-3 s freeze + 10-60 MB of duplicate resources)
+	if ps == null:
+		ps = ResourceTrace.load_res(String(SKINS[id]["orig_glb"])) as PackedScene
+		if ps != null:
+			_orig_cache[id] = ps
 	if ps == null:
 		push_error("CharacterSkin: تعذّر تحميل " + String(SKINS[id]["orig_glb"]))
 		_set_original_visible(holder, true)
@@ -178,7 +185,7 @@ static func _set_original_visible(holder: Node, on: bool) -> void:
 static func _mesh_for(id: StringName) -> Mesh:
 	if _mesh_cache.has(id):
 		return _mesh_cache[id]
-	var ps := load(String(SKINS[id]["glb"])) as PackedScene
+	var ps := ResourceTrace.load_res(String(SKINS[id]["glb"])) as PackedScene
 	if ps == null:
 		push_error("CharacterSkin: تعذّر تحميل " + String(SKINS[id]["glb"]))
 		return null

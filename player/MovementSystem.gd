@@ -33,7 +33,6 @@ const STATE_ALIASES: Array[String] = [
 ]
 ## Mixamo files that are already in assets/animations but NOT loaded yet (loading every clip costs start-up time and the game does not play
 ## them yet). To use one: move it into CLIPS above (name -> loops?) and play it with Player._play_clip([name]).
-##   (run_stop / run_stop_rifle / run_stop_rifle_aim are loaded now, see player/movement/MoveTransitions.gd)
 ##   hang_to_crouch (Braced Hang To Crouch)           climbing up from a ledge hang
 ##   turning, injured_turn_left, injured_turn_right, injured_back_turn_right
 ##   walk_forward_left, walk_right, walking_backwards  (walking with a weapon)
@@ -71,9 +70,34 @@ const INJURED_SPEED: float = 1.15      # m/s cap while injured = the real foot s
 const SLIDE_MIN_SPEED: float = 4.0     # m/s needed to start a slide (run, not walk)
 const SLIDE_START_SPEED: float = 6.5   # m/s at the start of the slide
 const SLIDE_END_SPEED: float = 1.2     # m/s at the end
+const SLIDE_END_SPEED_MOVING: float = 2.9   # end speed while the stick is still held: the body rises straight into a run
 const SLIDE_TIME: float = 1.15         # seconds the slide lasts (the clip is 1.53 s; it is sped up to fit)
 const SLIDE_COOLDOWN: float = 1.2
 const SLIDE_AIR_ABORT: float = 0.25    # seconds in the air that cancel the slide (slid off a ledge)
+# slope slide: downhill the slide goes on (pose held) until the bottom, then the rest of the clip = getting up
+const SLIDE_SLOPE_MIN_DEG: float = 8.0   # steeper than this (downhill) = slope slide
+const SLIDE_SLOPE_FRICTION: float = 0.12 # lower = faster downhill (keep below tan(SLIDE_SLOPE_MIN_DEG) = 0.14)
+const SLIDE_MAX_SPEED: float = 10.0      # m/s cap downhill
+const SLIDE_FLAT_DECEL: float = 5.0      # m/s2 braking on the flat after a slope
+const SLIDE_RISE_SPEED: float = 4.0      # m/s: after a slope he gets up once he is this slow
+const SLIDE_SLOPE_GRACE: float = 0.2     # seconds a bump / small step does not count as "bottom"
+const SLIDE_STEER: float = 0.9           # rad/s left / right with the stick, slope only
+const SLIDE_AIR_ABORT_SLOPE: float = 0.45
+const SLIDE_BLOCKED_SPEED: float = 1.0   # m/s: stopped by something for SLIDE_BLOCKED_TIME = the slide ends
+const SLIDE_BLOCKED_TIME: float = 0.15
+# hitting things while sliding: the hit part stops, the rest goes on = the body spins. "impact" = speed into the surface (m/s)
+const SLIDE_HIT_LIGHT: float = 1.0       # weaker than this = ignored
+const SLIDE_HIT_SPIN: float = 2.5        # from here the body spins
+const SLIDE_HIT_FALL: float = 5.8        # hip / shoulder this hard (feet: 8.0) = ragdoll
+const SLIDE_HIT_SPIN_GAIN: float = 1.1   # rad/s of spin per m/s of impact
+const SLIDE_HIT_DECAY: float = 4.0       # 1/s: how fast the spin dies
+const SLIDE_HIT_COOLDOWN: float = 0.4
+# getting up depends on the speed left: running = quick rise into the run, slow = heavy rise and a short moment low
+const SLIDE_RISE_FAST: float = 1.25
+const SLIDE_RISE_SLOW: float = 0.75
+const SLIDE_SLOW_END: float = 2.0        # m/s
+const SLIDE_STAY_LOW: float = 0.5        # s
+const SLIDE_PARTS: Array = [[0.32, 0.8, 1.0], [0.55, 0.55, 0.8], [0.95, 0.45, 1.3]]   # feet, hip, shoulder: height, reach ahead, spin factor
 
 # climb: stand in front of an obstacle up to CLIMB_MAX_H (2 m) and press jump twice -> hang on the edge, pull up, kneel on top.
 const CLIMB_MIN_H: float = 0.5         # lower than this: jump / kerb
@@ -132,6 +156,15 @@ var _sliding: bool = false
 var _slide_t: float = 0.0
 var _slide_dir: Vector3 = Vector3.ZERO
 var _slide_cool: float = 0.0
+var _slide_speed: float = 0.0
+var _slide_rate: float = 1.0        # playback speed of the slide clip
+var _slide_hold_s: float = 0.0      # slide time of the low pose that is held on a slope
+var _slope_used: bool = false
+var _slope_grace: float = 0.0
+var _blocked_t: float = 0.0
+var _spin: float = 0.0
+var _hit_cool: float = 0.0
+var _stay_low_t: float = 0.0
 var _air_t: float = 0.0
 
 
@@ -209,17 +242,74 @@ func try_slide() -> bool:
 	_slide_dir = flat.normalized()
 	_slide_t = 0.0
 	_air_t = 0.0
+	_slide_speed = SLIDE_START_SPEED
+	_slide_rate = 1.0
+	_slope_used = false
+	_slope_grace = 0.0
+	_blocked_t = 0.0
+	_spin = 0.0
+	_hit_cool = 0.0
+	_stay_low_t = 0.0
 	_sliding = true
 	_p.call("set_crouched", true)   # smaller capsule + lower camera for the whole slide
 	GameSfx.play(_p, "player_slide")   # recorded scrape (audio/sfx/player/slide.ogg); silent if the file is missing
 	var clip_len: float = float(_p.call("_play_clip", ["running_slide"]))
 	if clip_len > 0.0:
-		_p.call("_set_time_scale", &"running_slide", clip_len / SLIDE_TIME)
+		_slide_rate = clip_len / SLIDE_TIME
+		_p.call("_set_time_scale", &"running_slide", _slide_rate)
+	_slide_hold_s = _low_pose_fraction() * SLIDE_TIME
 	return true
+
+
+## Where in the clip the body is lowest (0..1): the middle of the keys near the lowest hips height.
+func _low_pose_fraction() -> float:
+	var player := _p.get("_anim_player") as AnimationPlayer
+	var clip: String = String(_p.call("_find_clip", ["running_slide"]))
+	if player == null or clip.is_empty():
+		return 0.45
+	var anim: Animation = player.get_animation(clip)
+	for t in anim.get_track_count():
+		if anim.track_get_type(t) != Animation.TYPE_POSITION_3D or not String(anim.track_get_path(t)).to_lower().ends_with("hips"):
+			continue
+		var low: float = INF
+		var high: float = -INF
+		for k in anim.track_get_key_count(t):
+			var y: float = (anim.track_get_key_value(t, k) as Vector3).y
+			low = minf(low, y)
+			high = maxf(high, y)
+		var first: float = -1.0
+		var last: float = -1.0
+		for k in anim.track_get_key_count(t):
+			if (anim.track_get_key_value(t, k) as Vector3).y <= low + (high - low) * 0.15:
+				if first < 0.0:
+					first = anim.track_get_key_time(t, k)
+				last = anim.track_get_key_time(t, k)
+			elif first >= 0.0:
+				break
+		if first >= 0.0:
+			return clampf((first + last) * 0.5 / anim.length, 0.2, 0.7)
+	return 0.45
+
+
+func _slide_anim_scale(value: float) -> void:
+	var tree := _p.get("_anim_tree") as AnimationTree
+	if tree != null:
+		tree.set("parameters/running_slide/ts/scale", value)   # direct: _set_time_scale cannot go down to 0
 
 
 func _end_slide() -> void:
 	_sliding = false
+	_slide_anim_scale(_slide_rate)
+	# The normal ground logic did not run during the slide, so its values are still from BEFORE it. Hand over the real speed
+	# (no jump from the slide's end speed back to the old sprint speed) and free the animation: the slide state was entered with a
+	# minimum hold time that never counted down, which froze the slide pose for a moment while the body was already running.
+	var flat := Vector2(_p.velocity.x, _p.velocity.z).length()
+	var g: float = float(_p.call("_speed_to_gait", flat))
+	_p.set("gait", g)
+	_p.set("_anim_gait", g)
+	_p.set("_move_dir", _slide_dir)
+	_p.set("_start_t", 1.0)
+	_p.set("_state_hold", 0.0)
 	_slide_cool = SLIDE_COOLDOWN
 	_p.call("set_crouched", false)   # stays crouched by itself when there is no headroom; the crouch walk takes over
 
@@ -246,17 +336,62 @@ func step(delta: float, move_input: Vector2, jump_pressed: bool) -> bool:
 		return _step_climb(delta)
 	if _covering:
 		return _step_cover(delta, move_input, jump_pressed)
+	if _stay_low_t > 0.0 and not _sliding:
+		_stay_low_t = 0.0 if jump_pressed or move_input.length() > 0.3 else _stay_low_t - delta
+		if _stay_low_t <= 0.0:
+			_p.call("set_crouched", false)
 	if not _sliding:
 		return false
 	if bool(_p.get("_knocked")) or bool(_p.get("_dead")) or bool(_p.get("car_busy")) or bool(_p.get("swimming")):
 		_end_slide()
 		return false
-	_slide_t += delta
-	if _slide_t >= SLIDE_TIME or jump_pressed:
+	if jump_pressed:
 		_end_slide()
 		return false
-	var k: float = _slide_t / SLIDE_TIME
-	var speed: float = lerpf(SLIDE_START_SPEED, SLIDE_END_SPEED, k * k)   # fast at first, then drags
+	var normal: Vector3 = _p.get_floor_normal() if _p.is_on_floor() else Vector3.UP
+	var downhill := Vector3(normal.x, 0.0, normal.z)   # its length = sin(slope angle)
+	var along: float = downhill.dot(_slide_dir)
+	var on_slope: bool = _p.is_on_floor() and along > sin(deg_to_rad(SLIDE_SLOPE_MIN_DEG))
+	# only while the clip has not passed the held pose yet (it cannot rewind)
+	if on_slope and _slide_t <= _slide_hold_s + 0.1:
+		_slope_used = true
+		_slope_grace = SLIDE_SLOPE_GRACE
+	elif _p.is_on_floor():
+		_slope_grace = maxf(0.0, _slope_grace - delta)
+
+	var end_speed: float = SLIDE_END_SPEED_MOVING if move_input.length() > 0.3 else SLIDE_END_SPEED
+	if on_slope and _slope_used:
+		var accel: float = 9.8 * (along - SLIDE_SLOPE_FRICTION * normal.y)
+		_slide_speed = minf(_slide_speed + accel * delta, SLIDE_MAX_SPEED)
+		_steer_slide(-move_input.x * SLIDE_STEER * delta)
+	elif _slope_used:
+		if _slope_grace <= 0.0:
+			_slide_speed = move_toward(_slide_speed, end_speed, SLIDE_FLAT_DECEL * delta)
+
+	var hold: bool = _slope_used and _slide_t >= _slide_hold_s and (_slope_grace > 0.0 or _slide_speed > SLIDE_RISE_SPEED)
+	if hold:
+		_slide_anim_scale(0.0)
+	else:
+		var rise: float = 1.0
+		if _slide_t >= _slide_hold_s:
+			rise = SLIDE_RISE_FAST if move_input.length() > 0.3 and _slide_speed > SLIDE_SLOW_END else SLIDE_RISE_SLOW
+		_slide_anim_scale(_slide_rate * rise)
+		_slide_t += delta * rise
+		if _slide_t >= SLIDE_TIME:
+			var slow: bool = _slide_speed <= SLIDE_SLOW_END and move_input.length() <= 0.3
+			_end_slide()
+			if slow:
+				_stay_low_t = SLIDE_STAY_LOW
+				_p.call("set_crouched", true)
+			return false
+	if not _slope_used:   # flat ground: the same curve as before, never faster than what a hit left
+		var k: float = _slide_t / SLIDE_TIME
+		var curve: float = lerpf(SLIDE_START_SPEED, end_speed, k * k)
+		_slide_speed = minf(curve, _slide_speed)
+
+	if _slide_impact(delta):
+		return true   # knocked down: the ragdoll owns the body now
+
 	var vy: float = _p.velocity.y
 	if _p.is_on_floor():
 		_air_t = 0.0
@@ -264,12 +399,106 @@ func step(delta: float, move_input: Vector2, jump_pressed: bool) -> bool:
 	else:
 		_air_t += delta
 		vy -= float(_p.get("gravity")) * delta
-		if _air_t > SLIDE_AIR_ABORT:
+		if _air_t > (SLIDE_AIR_ABORT_SLOPE if _slope_used else SLIDE_AIR_ABORT):
 			_end_slide()
 			return false
-	_p.velocity = Vector3(_slide_dir.x * speed, vy, _slide_dir.z * speed)
+	_p.velocity = Vector3(_slide_dir.x * _slide_speed, vy, _slide_dir.z * _slide_speed)
 	_p.move_and_slide()
+	var real: Vector3 = _p.get_real_velocity()
+	_blocked_t = _blocked_t + delta if Vector2(real.x, real.z).length() < SLIDE_BLOCKED_SPEED else 0.0
+	if _blocked_t >= SLIDE_BLOCKED_TIME and absf(_spin) < 1.0:   # let a spin finish first
+		_end_slide()
+		return false
 	return true
+
+
+## Rays from the feet / hip / shoulder, left and right. True = a hard hit knocked the player down.
+func _slide_impact(delta: float) -> bool:
+	_hit_cool = maxf(0.0, _hit_cool - delta)
+	if not is_zero_approx(_spin):
+		var visual := _p.get("visual_root") as Node3D
+		if visual != null:
+			visual.rotation.y += _spin * delta
+		_spin *= exp(-SLIDE_HIT_DECAY * delta)
+		if absf(_spin) < 0.1:
+			_spin = 0.0
+	if _hit_cool > 0.0:
+		return false
+	var right: Vector3 = _slide_dir.cross(Vector3.UP).normalized()
+	var space: PhysicsDirectSpaceState3D = _p.get_world_3d().direct_space_state
+	var best_impact: float = 0.0
+	var best_normal := Vector3.ZERO
+	var best_part: int = 0
+	var sides: float = 0.0   # -1 left, +1 right, 0 both
+	for part in SLIDE_PARTS.size():
+		for side: float in [-1.0, 1.0]:
+			var from: Vector3 = _p.global_position + Vector3.UP * float(SLIDE_PARTS[part][0]) + right * side * 0.24
+			var to: Vector3 = from + _slide_dir * (float(SLIDE_PARTS[part][1]) + _slide_speed * delta)
+			var q := PhysicsRayQueryParameters3D.create(from, to, _p.collision_mask, [_p.get_rid()])
+			var hit: Dictionary = space.intersect_ray(q)
+			if hit.is_empty() or absf((hit["normal"] as Vector3).y) > 0.35 or hit["collider"] is RigidBody3D:
+				continue
+			var n: Vector3 = Vector3(hit["normal"].x, 0.0, hit["normal"].z).normalized()
+			var impact: float = -_slide_dir.dot(n) * _slide_speed
+			var other: Object = hit["collider"]
+			if other.has_meta("move_velocity"):   # something coming at us hits harder, something leaving hits softer
+				impact += (other.get_meta("move_velocity") as Vector3).dot(n)
+			if impact > best_impact + 0.01:
+				best_impact = impact
+				best_normal = n
+				best_part = part
+				sides = side
+			elif impact > best_impact - 0.01 and side != sides:
+				sides = 0.0
+	# moving objects also hit from the side
+	for side: float in [-1.0, 1.0]:
+		var from: Vector3 = _p.global_position + Vector3.UP * 0.55
+		var q := PhysicsRayQueryParameters3D.create(from, from + right * side * 0.6, _p.collision_mask, [_p.get_rid()])
+		var hit: Dictionary = space.intersect_ray(q)
+		if hit.is_empty() or not (hit["collider"] as Object).has_meta("move_velocity"):
+			continue
+		var n: Vector3 = hit["normal"]
+		var impact: float = ((hit["collider"] as Object).get_meta("move_velocity") as Vector3).dot(n)
+		if impact > best_impact:
+			best_impact = impact
+			best_normal = n
+			best_part = 1
+			sides = side
+	if best_impact < SLIDE_HIT_LIGHT:
+		return false
+	_hit_cool = SLIDE_HIT_COOLDOWN
+	# for SlideBodyModifier (loose limb): [when, side -1/+1, part 0 feet / 1 hip / 2 shoulder, impact]
+	var hit_side: float = sides if sides != 0.0 else (1.0 if randf() < 0.5 else -1.0)
+	_p.set_meta("slide_hit", [Time.get_ticks_msec(), hit_side, best_part, best_impact])
+	var v: Vector3 = _slide_dir * _slide_speed
+	var along_wall: Vector3 = v - best_normal * v.dot(best_normal)
+	if best_impact >= SLIDE_HIT_FALL and (best_part > 0 or best_impact >= 8.0) and _p.has_method("_begin_knock"):
+		_end_slide()
+		_p.call("_begin_knock", along_wall * 0.6 + best_normal + Vector3.UP, _slide_dir * 40.0, 2.0)
+		return true
+	var out: Vector3 = along_wall * 0.8
+	if absf(_slide_dir.dot(best_normal)) < 0.3:   # hit from the side: keep going, pushed away
+		out = v * 0.8 + best_normal * best_impact * 0.4
+	if best_impact >= SLIDE_HIT_SPIN:
+		# the hit side stays behind: right side hit = turn right (negative yaw). Square hit: turn the way the wall leads.
+		var turn: float = -sides
+		if turn == 0.0:
+			turn = 1.0 if _slide_dir.cross(along_wall).y >= 0.0 else -1.0
+		_spin = turn * best_impact * SLIDE_HIT_SPIN_GAIN * float(SLIDE_PARTS[best_part][2])
+		out += -right * sides * _slide_speed * 0.3   # the free side carries on past the obstacle
+	_slide_speed = out.length()
+	if _slide_speed > 0.1:
+		_slide_dir = out.normalized()
+	return false
+
+
+func _steer_slide(angle: float) -> void:
+	if is_zero_approx(angle):
+		return
+	_slide_dir = _slide_dir.rotated(Vector3.UP, angle)
+	var visual := _p.get("visual_root") as Node3D
+	if visual != null:
+		visual.rotation.y += angle
 
 
 # ------------------------------------------------------------------ helpers (cover)
@@ -280,7 +509,7 @@ static var _catalog: GDScript = null
 
 static func _motion_progress(clip_name: String, t: float) -> float:
 	if _catalog == null:
-		_catalog = load("res://player/AnimationCatalog.gd") as GDScript
+		_catalog = ResourceTrace.load_res("res://player/AnimationCatalog.gd") as GDScript
 	return float(_catalog.call("motion_progress", clip_name, t))
 
 

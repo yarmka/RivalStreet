@@ -1,5 +1,11 @@
 extends "res://ui/main_menu/MenuMaps.gd"
 
+const BakeStatus = preload("res://boot/BakeStatus.gd")
+const BakeManager = preload("res://boot/BakeManager.gd")
+const BakeHud = preload("res://ui/BakeHud.gd")
+const LProf = preload("res://boot/LoadProfiler.gd")
+const LoadConfig = preload("res://boot/LoadConfig.gd")   # في آخر التحميل يطبع في اللوق أبطأ المراحل (SLOWEST-STAGE / SLOWEST-STEP)
+
 
 func _start_selected_map(from := 0.0) -> void:
 	if _started or _loading_map:
@@ -7,6 +13,8 @@ func _start_selected_map(from := 0.0) -> void:
 	_room_lost = false
 	_isolate_world()
 	_loading_map = true
+	if not _map_allowed(_selected_map):
+		_selected_map = DEFAULT_MAP
 	var path := _selected_map
 	if _music != null:
 		_music.fade_in()   # شاشة تحميل الماب: الأغنية شغالة
@@ -14,18 +22,38 @@ func _start_selected_map(from := 0.0) -> void:
 	_loading.set_progress(from + 0.02)
 	await get_tree().process_frame
 	await get_tree().process_frame
+	var t_stage := Time.get_ticks_msec()
 	# 1) أصول العالم ملف واحد في كل مرة (تكمل من الخلفية إن ما خلصت)، ثم الماب لحاله
 	var wrld: Array = Prefetch.world(path)   # الماب المختار فقط (الغابة = لا أصول مدينة)
 	if not Prefetch.is_city(path):
 		Prefetch.release_city()
 	Prefetch.request(wrld)
+	var t_last := Time.get_ticks_msec()
+	var left_last: int = wrld.size()
 	while true:
 		var wp: float = Prefetch.progress(wrld)
 		if wp >= 0.9999:
 			break
-		_loading.set_progress(lerpf(from, 0.7, wp * 0.6))
+		var left: Array = Prefetch.pending(wrld)
+		if left.size() != left_last:
+			left_last = left.size()
+			t_last = Time.get_ticks_msec()
+		var waited: int = Time.get_ticks_msec() - t_last
+		# no file finished for 60 s: go on (what is missing loads when it is used) and write down which files were stuck
+		if waited > 60000:
+			push_warning("LOAD: prefetch stuck, skipped: " + str(left))
+			break
+		_loading.set_progress(lerpf(from, 0.7, wp * 0.6), "تحميل الملفات %d/%d" % [wrld.size() - left.size(), wrld.size()])
 		await get_tree().process_frame
-	if ResourceLoader.load_threaded_request(path, "", false) != OK:
+	LProf.rec("menu: assets prefetch wait", t_stage)
+	t_stage = Time.get_ticks_msec()
+	# السيارات: تنبني تحت شاشة التحميل، وحدة كل فريم، وبعد ما يخلص ملفها بالخلفية (ما فيه load متزامن = ما فيه كراش)
+	var cs: Node = get_tree().get_first_node_in_group("car_system")
+	if cs != null and cs.has_method("build_all_async"):
+		await cs.build_all_async()
+	LProf.rec("menu: cars build (all)", t_stage)
+	t_stage = Time.get_ticks_msec()
+	if ResourceTrace.threaded_request(path, "", Prefetch.sub_threads()) != OK:
 		_fail_loading("تعذر تحميل الماب")
 		return
 	var prog: Array = []
@@ -44,17 +72,21 @@ func _start_selected_map(from := 0.0) -> void:
 		else:
 			_fail_loading("تعذر تحميل الماب")
 			return
-	var packed := ResourceLoader.load_threaded_get(path) as PackedScene
+	var packed := ResourceTrace.threaded_get(path) as PackedScene
 	var current := get_tree().current_scene
 	if packed == null or current == null:
 		_fail_loading("تعذر تحميل الماب")
 		return
+	LProf.rec("menu: map file load", t_stage)
+	t_stage = Time.get_ticks_msec()
 	# 2) بناء العالم
 	_loading.set_progress(0.75, "جاري بناء العالم")
 	await get_tree().process_frame
 	var old_map := current.get_node_or_null("Map")
 	if old_map != null:
 		old_map.free()
+	BakeStatus.begin(Prefetch.is_city(path))
+	BakeHud.ensure(get_tree())   # يظهر لـ yarm فقط
 	var new_map := packed.instantiate()
 	new_map.name = "Map"
 	current.add_child(new_map)
@@ -72,6 +104,7 @@ func _start_selected_map(from := 0.0) -> void:
 		var vg: Node = new_map.get_node("Vegetation")
 		while is_instance_valid(vg) and not bool(vg.get("is_built")):
 			await get_tree().process_frame
+	LProf.rec("menu: world build", t_stage)
 	_loading.set_progress(0.88, "تجهيز اللاعب")
 	await get_tree().process_frame
 	var player := current.get_node_or_null("Player")
@@ -80,14 +113,22 @@ func _start_selected_map(from := 0.0) -> void:
 		if player.has_method("reset_to_spawn"):
 			player.call("reset_to_spawn")
 	# 2b) تحميل كل شيء قبل الدخول (الأصوات، الانفجارات، الزجاج، الدم، الشاشات، المجسمات...) عشان ما يصير لاق داخل الماب
+	t_stage = Time.get_ticks_msec()
 	await WarmUp.run(self, func(p: float, t: String) -> void: _loading.set_progress(lerpf(0.88, 0.96, p), t), path)
+	LProf.rec("menu: warm-up (all)", t_stage)
+	t_stage = Time.get_ticks_msec()
+	await BakeManager.run(self, func(p: float, t: String) -> void: _loading.set_progress(lerpf(0.955, 0.96, p), t))
+	LProf.rec("menu: bake manager", t_stage)
+	if LoadConfig.fast():
+		Prefetch.background_rest()   # باقي السيارات/الهليكوبتر/الدرون/أنيميشن الركوب: بالخلفية بعد ما يفتح الماب
+	LProf.report()   # يطبع الترتيب في اللوق: مين أبطأ شي
 	# 3) انتظار إطارات فيزياء حتى يستقر اللاعب على الأرض
 	_loading.set_progress(0.96, "تجهيز العالم")
 	for i in 3:
 		await get_tree().physics_frame
 	_loading_map = false
 	# the map-entry cinematic: the camera is already high above the city behind the loading screen (Player.begin_map_intro)
-	var intro: bool = player != null and player.has_method("begin_map_intro")
+	var intro := false   # off: the camera high above the city draws everything at once and phones closed the game
 	if intro:
 		player.call("begin_map_intro")
 	_start_game()
@@ -97,89 +138,13 @@ func _start_selected_map(from := 0.0) -> void:
 		return
 	await _wait_world_warm()
 	# ماب الـFPS: شاشة اختيار الفريق تُجهَّز تحت شاشة التحميل، وأنميشنها يبدأ لحظة ما تختفي شاشة التحميل
-	var picker: Node = null
-	# دخلت والمباراة شغالة: ما في اختيار فريق، تصير مشاهد لين تنتهي (يعدّلها _on_fps_back_to_select)
-	var late_spectator: bool = FpsMode.active and _lan.in_room and bool(_lan.fps.get("on", false))
-	if FpsMode.active and not late_spectator:
-		picker = _open_team_select()
-	if late_spectator and player != null and player.has_method("set_fps_spectator"):
-		player.call("set_fps_spectator", true)   # مخفي من الأول، حتى أثناء مشهد الدخول
 	if _music != null:
 		_music.fade_out()   # الأغنية تكمل طول شاشة تحميل الماب وتطفي بنعومة مع اختفائها
 	await _loading.finish()
-	if picker != null:
-		picker.call("start_intro")
-		await Signal(picker, "team_chosen")
-		_team_select = null
-		if not _started:
-			return
-		if player != null and player.has_method("go_to_team_spawn") and (FpsTeams.my_team == FpsTeams.RED or FpsTeams.my_team == FpsTeams.BLUE):
-			player.call("go_to_team_spawn", FpsTeams.my_team, FpsTeams.my_slot)   # كل واحد في مربع فريقه
-			if _lan.in_room:
-				_open_fps_hud()
-		elif FpsTeams.my_team == FpsTeams.BOTS:
-			_enter_bot_match(player)
 	if intro:
 		await player.call("play_map_intro")
 		if _started and is_instance_valid(_touch_controls):
 			_touch_controls.visible = true
-	if picker != null and _started:
-		_lan.call("fps_intro_done")   # خلصت سينمائيتي: الهوست ينتظر الكل قبل ما تتحرك الروبوتات وتبدأ الجولة الأولى
-	if late_spectator and _started and player != null:
-		player.call("set_fps_spectator", true)   # مشهد الدخول يفك القفل، نرجّعه
-		_open_fps_hud()
-		var sv: Node = SpectatorViewScript.new()
-		get_tree().current_scene.add_child(sv)
-
-
-## نهاية مباراة الـFPS: كل لاعب يرجع حي، ثم تظهر شاشة اختيار الفريق من جديد، وبعد الاختيار يرجع لمربع فريقه.
-func _on_fps_back_to_select() -> void:
-	if not _started or not FpsMode.active or _select_again:
-		return
-	_select_again = true
-	var player: Node = get_tree().get_first_node_in_group("player")
-	for sv in get_tree().get_nodes_in_group("spectator_view"):
-		sv.queue_free()   # المشاهد (اللي دخل أثناء المباراة) يخلص
-	if player != null:
-		if player.has_method("is_dead") and bool(player.call("is_dead")):
-			player.call("respawn")
-		player.set("controls_locked", true)
-		var h = player.get("health")
-		if h != null:
-			h.set("invulnerable", true)
-	var picker: Node = _open_team_select()
-	picker.call("start_intro")
-	await Signal(picker, "team_chosen")
-	_team_select = null
-	_select_again = false
-	if not _started:
-		return
-	if player != null and is_instance_valid(player):
-		if player.has_method("set_fps_spectator"):
-			player.call("set_fps_spectator", false)   # يظهر من جديد (لو كان مشاهد)
-		player.set("controls_locked", false)
-		var h2 = player.get("health")
-		if h2 != null:
-			h2.set("invulnerable", false)
-		if player.has_method("go_to_team_spawn") and (FpsTeams.my_team == FpsTeams.RED or FpsTeams.my_team == FpsTeams.BLUE):
-			player.call("go_to_team_spawn", FpsTeams.my_team, FpsTeams.my_slot)
-			if _lan.in_room:
-				_open_fps_hud()
-		elif FpsTeams.my_team == FpsTeams.BOTS:
-			_enter_bot_match(player)
-		_lan.call("fps_intro_done")   # بين المباريات ما في سينمائية دخول: جاهز مباشرة
-
-
-## وضع الروبوت: أنا في الفريق الأحمر (مربع 0) مع 3 روبوتات زملاء ضد 4 روبوتات؛ المدير (FpsBotMatch) ينشئهم ويدير الجولات.
-func _enter_bot_match(player: Node) -> void:
-	FpsTeams.my_team = FpsTeams.RED
-	FpsTeams.my_slot = 0
-	if player != null and player.has_method("go_to_team_spawn"):
-		player.call("go_to_team_spawn", FpsTeams.RED, 0)
-	if _lan.start_bot_match(FpsTeams.bot_level, FpsTeams.bot_mine, FpsTeams.bot_enemy):
-		_open_fps_hud()
-	else:
-		_show_message("تعذر بدء مباراة الروبوت: لا توجد مربعات ظهور بالماب")
 
 
 ## خروج من ماب الـFPS (زر الخروج أو انقطاع الهوست): ننظف المشاهد واللاعب المخفي وحالة اختيار الفريق.
@@ -191,29 +156,10 @@ func _fps_cleanup() -> void:
 	if player != null:
 		if player.has_method("set_fps_spectator"):
 			player.call("set_fps_spectator", false)
-		player.set("controls_locked", false)
+		player.call("set_lock", &"team_select", false)
 		var h = player.get("health")
 		if h != null:
 			h.set("invulnerable", false)
-
-
-## عداد النتيجة في أعلى الشاشة (الروم فقط)
-func _open_fps_hud() -> void:
-	if is_instance_valid(_fps_hud):
-		_fps_hud.queue_free()
-	_fps_hud = FpsScoreHudScript.new()
-	add_child(_fps_hud)
-
-
-## يفتح شاشة اختيار الفريق (مخفية، الأنميشن يبدأ بـ start_intro). اللاعب خلفها مقفول وغير قابل للإصابة (begin_map_intro).
-func _open_team_select() -> Node:
-	if is_instance_valid(_team_select):
-		_team_select.queue_free()
-	var ts: Node = TeamSelectScript.new()
-	add_child(ts)
-	ts.call("open", _map_name(_selected_map), PP.player_name, _lan.in_room, true)
-	_team_select = ts
-	return ts
 
 
 ## After the game starts, the loading screen stays until the weapons / rocket / explosion warm-up of the player has finished
@@ -245,15 +191,19 @@ func _open_settings() -> void:
 	var screens := get_tree().get_nodes_in_group("settings_screen")
 	if not screens.is_empty():
 		_root.visible = false
+		_settings_covering = true
+		_sync_profile_active()
 		screens[0].open("graphics")
 	else:
 		_show_message("تعذر العثور على شاشة الإعدادات")
 
 
 func _on_settings_closed() -> void:
+	_settings_covering = false
 	if not _started:
 		_root.visible = true
 		get_tree().paused = true
+		_sync_profile_active()
 
 
 func _show_message(msg: String) -> void:
@@ -283,12 +233,27 @@ func _start_game() -> void:
 	tween.tween_callback(func():
 		_root.visible = false
 		_menu_sleep(true)   # the hidden menu must cost nothing while playing
+		_free_profile()     # and the garage / skin previews must not stay in memory
 		get_tree().paused = false
+		if not DisplayServer.is_touchscreen_available() and not OS.has_feature("web"):
+			Input.mouse_mode = Input.MOUSE_MODE_CAPTURED   # hidden only while actually playing
 		var pl := get_tree().get_first_node_in_group("player")
 		var in_intro: bool = pl != null and pl.has_method("is_intro_active") and bool(pl.call("is_intro_active"))
 		if is_instance_valid(_touch_controls) and not in_intro:   # during the cinematic the HUD stays hidden
 			_touch_controls.visible = true
 	)
+
+
+## The profile page (garage stage, its car copies, avatar and skin preview viewports) is destroyed while playing.
+func _free_profile() -> void:
+	if not is_instance_valid(_profile_screen):
+		return
+	_profile_screen.commit_now()
+	_profile_screen.queue_free()
+	_profile_screen = null
+	for n in _nav_all:
+		if is_instance_valid(n):
+			n.visible = true
 
 
 ## يستدعيه زر "خروج" في قائمة البوسي: يرجع اللاعب للقائمة الرئيسية ويبدأ جلسة جديدة عند اللعب.
@@ -299,13 +264,6 @@ func return_to_menu() -> void:
 	_fps_cleanup()
 	_lan.leave()
 	_isolate_world()
-	if is_instance_valid(_team_select):
-		_team_select.queue_free()
-		_team_select = null
-	if is_instance_valid(_fps_hud):
-		_fps_hud.queue_free()
-		_fps_hud = null
-	FpsTeams.reset()
 	for group in ["chat_system", "phone_system", "settings_screen"]:
 		var n := get_tree().get_first_node_in_group(group)
 		if n != null and n.has_method("is_open") and bool(n.call("is_open")):
@@ -321,6 +279,7 @@ func return_to_menu() -> void:
 	_menu_sleep(false)
 	_goto("main", false)
 	_root.visible = true
+	_prebuild_profile.call_deferred()   # it was freed on game start: build it again in the background
 	if _music != null:
 		_music.fade_in()   # رجعنا للقائمة: الأغنية ترجع
 	_fade_in()
@@ -338,13 +297,24 @@ func _menu_sleep(on: bool) -> void:
 	if on:
 		if not _menu_vp_modes.is_empty():
 			return
-		for v in _root.find_children("*", "SubViewport", true, false):
+		for v in find_children("*", "SubViewport", true, false):   # whole menu node (map-preview viewports live outside _root)
 			var sv := v as SubViewport
 			_menu_vp_modes.append([sv, sv.render_target_update_mode])
 			sv.render_target_update_mode = SubViewport.UPDATE_DISABLED
 		_root.process_mode = Node.PROCESS_MODE_DISABLED
+		if is_instance_valid(_profile_screen):
+			_profile_screen.set_active(false)
+		# الأغنية قد تكون لسا تخفت: نخليها تشتغل دايماً حتى ما تتجمد وسط الخفوت
+		if _music != null and is_instance_valid(_music):
+			_music.process_mode = Node.PROCESS_MODE_ALWAYS
+		# إيقاف كامل: نفس عقدة MainMenu (_process و_input و كل التويينات) + إخفاء الطبقة
+		process_mode = Node.PROCESS_MODE_DISABLED
+		visible = false
 	else:
+		process_mode = Node.PROCESS_MODE_ALWAYS   # نفس القيمة اللي ضبطها MenuCore._ready
+		visible = true
 		_root.process_mode = Node.PROCESS_MODE_INHERIT
+		_sync_profile_active()
 		for e in _menu_vp_modes:
 			if is_instance_valid(e[0]):
 				(e[0] as SubViewport).render_target_update_mode = e[1]

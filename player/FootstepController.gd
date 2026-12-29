@@ -247,7 +247,7 @@ func _footfall(side: int) -> void:
 	if not hit.is_empty():
 		pos = hit["position"]
 		collider = hit.get("collider")
-		surface = SurfaceLookup.resolve(collider, pos)
+		surface = SurfaceLookup.resolve(collider, pos, true)
 
 	var crouched: bool = bool(_body.get("_is_crouched"))
 	var gait: String = "walk"
@@ -282,11 +282,11 @@ func _play_at(pos: Vector3, gait: String, extra_db: float, pitch: float, look_up
 	if _pool.is_empty():
 		return
 	if surface == "":
-		surface = SurfaceLookup.resolve(collider, pos) if collider != null else "concrete"
+		surface = SurfaceLookup.resolve(collider, pos, true) if collider != null else "concrete"
 		if collider == null and look_up:
 			var hit: Dictionary = _ray_down(pos, 0.3, 0.6)
 			if not hit.is_empty():
-				surface = SurfaceLookup.resolve(hit.get("collider"), hit["position"])
+				surface = SurfaceLookup.resolve(hit.get("collider"), hit["position"], true)
 	_variant = (_variant + 1 + (randi() % 2)) % FootstepSfx.VARIANTS   # never the same take twice in a row
 	var p: AudioStreamPlayer3D = _pool[_pool_i]
 	_pool_i = (_pool_i + 1) % _pool.size()

@@ -23,6 +23,8 @@ const API_URL := "https://api.github.com/repos/" + REPO + "/releases/latest"   #
 const CHECK_TIMEOUT := 6.0   # مهلة كل محاولة فحص عند بداية اللعبة (إذا ما في نت نكمل اللعبة عادي)
 const CHECK_TIMEOUT_MANUAL := 12.0   # مهلة الفحص اليدوي (اللاعب ينتظر الرد)
 const AUTO_RETRIES := 2      # إعادة تلقائية لو فشل التحميل (قبل ما نعرض خطأ)
+const BG_WINDOW := 60.0       # الفحص بالخلفية يستمر هالمدة (ثانية) حتى لو اللاعب دخل القائمة/الماب، بدون مرحلة خاصة تعطّل الدخول
+const BG_RETRY_GAP := 4.0
 const POLL := 0.25           # كل كم ثانية نحدّث التقدم
 
 const UpdateScreenScript = preload("res://ui/UpdateScreen.gd")
@@ -33,6 +35,8 @@ var _p: Object = null
 var _screen: CanvasLayer = null
 var _act := ""
 var busy := false            # فحص أو عرض تحديث شغّال الحين
+var _bg_mode := false        # الفحص التلقائي يشتغل بالخلفية (مهلات أطول لأن ما أحد ينتظره)
+var _check_done := false     # وصلنا للسيرفر (أو في تحديث من جلسة سابقة): ما نعيد الفحص
 var _bg := false             # تحميل شغّال بالخلفية
 var _last_error := ""          # آخر سبب فشل من الخدمة: network (المحمّل محفوظ) / corrupt (انحذف) / http
 var _hud: CanvasLayer = null    # مؤشر التحميل الصغير أثناء اللعب
@@ -53,6 +57,21 @@ func _ready() -> void:
 ## الفحص التلقائي عند بداية اللعبة. يرجع عندما تكمل اللعبة (لا يرجع أبداً في التحديث الإجباري قبل ما يثبّت اللاعب).
 func run() -> void:
 	await _flow(false)
+
+
+## الفحص التلقائي بالخلفية: ما يوقف الدخول للعبة. يعيد المحاولة حتى BG_WINDOW ثانية (النت الضعيف)، وإذا لقى تحديث تطلع شاشة التحديث فوق اللعبة.
+## ينادى بدون await من Boot.gd؛ المدير يبقى تحت root فيكمل شغله والقائمة/الماب شغّالة.
+func run_background() -> void:
+	if _p == null:
+		return
+	_bg_mode = true
+	var t0: int = Time.get_ticks_msec()
+	while float(Time.get_ticks_msec() - t0) / 1000.0 < BG_WINDOW:
+		await _flow(false)
+		if _check_done:
+			break
+		await get_tree().create_timer(BG_RETRY_GAP, true).timeout
+	_bg_mode = false
 
 
 ## الفحص اليدوي (الإعدادات > اللعبة). النتيجة تظهر عبر status_changed.
@@ -101,6 +120,7 @@ func _flow_inner(manual: bool) -> void:
 	# 1) تحميل من جلسة سابقة: الخدمة ممكن تكون لسا شغّالة أو خلّصت والتطبيق كان بالخلفية
 	var st := _load_state()
 	if not st.is_empty():
+		_check_done = true
 		if int(st.get("code", 0)) <= installed:
 			_cleanup(st)   # تثبّتت النسخة: نحذف الـ APK القديم
 		else:
@@ -118,6 +138,8 @@ func _flow_inner(manual: bool) -> void:
 	if manual:
 		_say("جاري البحث عن تحديث...", "info")
 	var man := await _fetch_manifest(manual)
+	if not man.is_empty():
+		_check_done = true
 	if man.is_empty():
 		if manual:
 			_say("تعذر الاتصال بالسيرفر، تأكد من الإنترنت وأعد المحاولة", "error")
@@ -142,8 +164,8 @@ func _flow_inner(manual: bool) -> void:
 
 ## يجرب الرابط الأساسي ثم البديل (GitHub API). أي شبكة تنفع (IPv4 / IPv6 / بيانات / واي فاي).
 func _fetch_manifest(manual: bool = false) -> Dictionary:
-	var timeout := CHECK_TIMEOUT_MANUAL if manual else CHECK_TIMEOUT
-	var rounds := 2 if manual else 1
+	var timeout := CHECK_TIMEOUT_MANUAL if (manual or _bg_mode) else CHECK_TIMEOUT
+	var rounds := 2 if (manual or _bg_mode) else 1
 	for r in rounds:
 		var d := await _get_json(MANIFEST_URL, timeout)
 		if d.has("version_code"):

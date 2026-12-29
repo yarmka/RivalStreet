@@ -1,5 +1,8 @@
 extends "res://vehicles/car/CarLights.gd"
 
+const SwBank = preload("res://boot/MeshBank.gd")
+const SwFix = preload("res://vehicles/cabin/M5WheelFix.gd")
+
 
 func _build_steering_wheel() -> void:
 	_sw = _model.find_child("Steering Wheel", true, false) as Node3D
@@ -16,10 +19,8 @@ func _build_steering_wheel() -> void:
 		if mi.mesh == null:
 			continue
 		var xf := _rel(mi)
-		var f := mi.mesh.get_faces()
-		var st := maxi(1, f.size() / 2000)
-		for i in range(0, f.size(), st):
-			pts.append(xf * f[i])
+		for q in SwBank.faces(mi.mesh, 2000):   # baked (get_faces forces a GPU sync)
+			pts.append(xf * q)
 	if pts.size() < 10:
 		_sw = null
 		return
@@ -51,6 +52,8 @@ func _build_steering_wheel() -> void:
 	_sw_pivot_l = par.affine_inverse() * _sw_pivot
 	_sw_axis_l = (par.basis.inverse() * _sw_axis).normalized()
 	_sw_rest = _sw.transform
+	if car_id == "m5":
+		SwFix.apply(_model, _sw)   # after the pivot was measured from the rim: hub / spoke / paddles now turn with it
 
 
 ## A steering wheel for a glb that has none (profile key "make_wheel"): ring + 3 spokes + hub, a child of the car (car metres) at

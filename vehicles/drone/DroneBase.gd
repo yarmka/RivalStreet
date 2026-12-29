@@ -29,11 +29,11 @@ const BATTERY_SECONDS := 360.0                  # flight time of a full battery 
 # Right stick / phone tilt (pitch) = look up / down. Left stick up / down = fly forward / backward ALONG THE VIEW DIRECTION (look up and push: it
 # climbs, look down and push: it dives), left stick left / right = turn. Right stick / phone roll (left / right) = sidestep. Everything centred = it
 # stops and hovers in place by itself.
-const FLY_SPEED := 30.0          # m/s forward at full stick (~108 km/h)
+const FLY_SPEED := 69.4          # m/s forward at full stick (250 km/h)
 const BACK_SPEED := 14.0         # m/s backward
 const STRAFE_SPEED := 16.0       # m/s sideways
 const FLY_ACCEL_K := 3.2         # 1/s: how fast the speed follows the stick (higher = snappier)
-const FLY_ACCEL_MAX := 24.0      # m/s^2
+const FLY_ACCEL_MAX := 45.0      # m/s^2 (was 24: with the higher top speed it would take 3 s+ to get there)
 const LOOK_MAX := 1.2            # rad (~69 deg): highest / lowest look angle
 const LOOK_RATE := 1.6           # rad/s: look speed with the on-screen right stick (no gyro); with the gyro the phone angle is the look angle
 const MAX_THRUST_G := 2.4        # thrust / weight at full power
@@ -50,7 +50,7 @@ const THRUST_RESPONSE := 9.0     # 1/s: motor spool up / down
 const LIN_DRAG := 0.18           # 1/s
 const QUAD_DRAG := 0.018         # 1/m: air resistance grows with speed squared
 const DISC_DRAG := 0.30          # extra drag along the thrust axis (used while out of control)
-const MAX_SPEED := 42.0          # m/s hard cap
+const MAX_SPEED := 70.0          # m/s hard cap (252 km/h)
 const GRAVITY := 9.8             # m/s^2 (was missing: "Identifier GRAVITY not declared" in _pilot_step)
 
 # ── body physics + stunts: the camera is bolted to the body, so it banks, leans, bounces and flips together with the drone ──
@@ -68,10 +68,10 @@ const FLIP_BATTERY := 0.8        # percent of battery per flip
 # ── strike mode: the pilot designates the point under the crosshair, the drone flies there by itself and explodes ──
 const AIM_RANGE := 1500.0        # m: how far the designator laser reaches
 const AIM_PERIOD := 0.08         # s between two laser range checks (12 a second)
-const STRIKE_SPEED := 40.0       # m/s final speed of the attack run
-const STRIKE_SPOOL := 24.0       # m/s^2: how fast the attack run builds up its speed
+const STRIKE_SPEED := 69.4       # m/s final speed of the attack run (250 km/h)
+const STRIKE_SPOOL := 40.0       # m/s^2: how fast the attack run builds up its speed
 const STRIKE_ACCEL_K := 4.5      # 1/s: how fast the velocity follows the target velocity
-const STRIKE_ACCEL_MAX := 46.0   # m/s^2
+const STRIKE_ACCEL_MAX := 70.0   # m/s^2
 const STRIKE_TURN := 5.5         # 1/s: how fast the nose turns to the target
 const STRIKE_PITCH_MAX := 1.5    # rad: steepest dive / climb of the attack run
 const STRIKE_FUSE := 1.7         # m: closer than this to the target point = detonate (a contact before that detonates as well)

@@ -1,5 +1,5 @@
 extends Node
-## Drives the sea: the wave mesh, the weather -> sea link, the shared wave clock, the effects (spray, foam trail, sounds, underwater look).
+## Drives the sea: the wave mesh, the weather -> sea link, the shared wave clock, the live reflection, the effects (spray, foam trail, sounds, underwater look).
 ##
 ## MapBuilder creates one of these when the baked "Sea" node exists (not in the small menu preview). It
 ##   * swaps the flat 4400 m plane for a POLAR GRID that follows the camera: dense around you, coarse far away (2 - 11 thousand vertices
@@ -14,7 +14,9 @@ extends Node
 const SeaWaves = preload("res://world/SeaWaves.gd")
 const WaterQuery = preload("res://world/WaterQuery.gd")
 const GS = preload("res://ui/GameSettings.gd")
+const FoamField = preload("res://world/FoamField.gd")
 const WaterEffects = preload("res://world/WaterEffects.gd")   # section 2: bodies in the water -> the sea shader
+const SeaReflection = preload("res://world/SeaReflection.gd")
 
 static var instance: Node = null
 
@@ -32,6 +34,13 @@ var _first: bool = true
 var _wc: Node
 var _wet: float = 0.1
 var _gray: float = 0.0
+var _normal_tex: NoiseTexture2D
+var _foam_tex: NoiseTexture2D
+var _tex_size: int = 0
+var _foam: Node
+var _mirror: Node
+var _detail: float = 1.0       # adaptive detail of the fine ripples / foam (1 = full), lowered by itself when the FPS drops
+var _fps_ema: float = 0.0
 
 var _under: float = 0.0
 var _overlay: ColorRect
@@ -63,7 +72,17 @@ func setup(sea: MeshInstance3D, mat: ShaderMaterial) -> void:
 		return SeaWaves.surface_height(x, z)
 	sea.material_override = mat
 	instance = self
+	add_to_group("sea_controller")
 	SeaWaves.update_wind()
+	_load_ocean()
+	_foam = FoamField.new()
+	_foam.name = "FoamField"
+	add_child(_foam)
+	sea.layers = SeaReflection.WATER_LAYER     # the mirror camera must not draw the sea into itself
+	_mirror = SeaReflection.new()
+	_mirror.name = "SeaReflection"
+	_mirror.setup(mat)
+	add_child(_mirror)
 	_apply_quality(true)
 	_build_overlay()
 	_build_fx()
@@ -110,14 +129,93 @@ func _apply_quality(force: bool) -> void:
 	mesh.surface_set_material(0, _mat)
 	_sea.mesh = mesh
 	_mat.set_shader_parameter("quality", q)
+	_mirror.set_quality(q)
 	_mat.set_shader_parameter("use_displacement", true)
+	_build_textures(256 if q == 0 else 512)
+
+
+## The baked ocean (tools/bake_ocean.py) as texture arrays; the same bytes SeaWaves.gd reads for the physics.
+static var _arrays: Array = []
+
+
+static func _array(path: String, size: int, layers: int, fmt: int, bpp: int) -> Texture2DArray:
+	var raw := FileAccess.get_file_as_bytes(path)
+	var imgs: Array[Image] = []
+	var n := size * size * bpp
+	if raw.size() != n * layers:
+		push_error("SeaController: missing " + path)
+		raw.resize(n * layers)
+		raw.fill(128)
+	for i in layers:
+		var img := Image.create_from_data(size, size, false, fmt, raw.slice(i * n, (i + 1) * n))
+		img.generate_mipmaps()
+		imgs.append(img)
+	var t := Texture2DArray.new()
+	t.create_from_images(imgs)
+	return t
+
+
+func _load_ocean() -> void:
+	if _arrays.is_empty():
+		_arrays = [_array(SeaWaves.DISP_PATH, 128, 64, Image.FORMAT_RGBA8, 4),
+			_array("res://assets/sea/ocean_slope.bin", 128, 64, Image.FORMAT_RG8, 2)]
+	_mat.set_shader_parameter("ocean_disp", _arrays[0])
+	_mat.set_shader_parameter("ocean_slope", _arrays[1])
+
+
+## Seamless noise textures for the ripples (as a normal map) and the foam: made once by the engine (FastNoiseLite), no asset files.
+func _build_textures(size: int) -> void:
+	if size == _tex_size:
+		return
+	_tex_size = size
+	var n := FastNoiseLite.new()
+	n.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
+	n.fractal_type = FastNoiseLite.FRACTAL_FBM
+	n.fractal_octaves = 4
+	n.frequency = 0.018
+	n.seed = 1207
+	_normal_tex = NoiseTexture2D.new()
+	_normal_tex.width = size
+	_normal_tex.height = size
+	_normal_tex.seamless = true
+	_normal_tex.as_normal_map = true
+	_normal_tex.bump_strength = 5.0
+	_normal_tex.noise = n
+	var f := FastNoiseLite.new()
+	f.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
+	f.fractal_type = FastNoiseLite.FRACTAL_FBM
+	f.fractal_octaves = 3
+	f.frequency = 0.03
+	f.seed = 4409
+	_foam_tex = NoiseTexture2D.new()
+	_foam_tex.width = size
+	_foam_tex.height = size
+	_foam_tex.seamless = true
+	_foam_tex.noise = f
+	_mat.set_shader_parameter("normal_tex", _normal_tex)
+	_mat.set_shader_parameter("foam_tex", _foam_tex)
+
+
+## Keeps the FPS: if the game runs below ~80 % of its target the fine detail (ripples, foam) fades out closer to the camera, and it comes back
+## slowly when the FPS recovers. The sea mesh is not rebuilt, so there is no hitch.
+func _update_adaptive(dt: float) -> void:
+	var fps: float = Engine.get_frames_per_second()
+	_fps_ema = fps if _fps_ema <= 0.0 else lerpf(_fps_ema, fps, 1.0 - exp(-dt * 0.7))
+	var target: float = float(Engine.max_fps) if Engine.max_fps > 0 else 60.0
+	var want: float = _detail
+	if _fps_ema < target * 0.8:
+		want = 0.4
+	elif _fps_ema > target * 0.93:
+		want = 1.0
+	_detail = move_toward(_detail, want, dt * 0.15)
+	_mat.set_shader_parameter("detail_scale", _detail)
 
 
 ## Polar grid: rings whose radius grows by a fixed factor, so the cells are small near the camera and large far away.
 func _build_mesh(q: int) -> ArrayMesh:
-	var segs: int = int([48, 80, 112][q])
+	var segs: int = int([48, 112, 144][q])
 	var r0: float = float([3.0, 2.0, 1.6][q])
-	var growth: float = float([1.16, 1.10, 1.075][q])
+	var growth: float = float([1.16, 1.08, 1.065][q])   # finer near the boat: its waves are real geometry
 	var rings: int = int(ceil(log(FAR / r0) / log(growth)))
 	var verts := PackedVector3Array()
 	var idx := PackedInt32Array()
@@ -162,6 +260,7 @@ func _process(delta: float) -> void:
 		var c: Vector3 = cam.global_position
 		_sea.global_position = Vector3(c.x, _sea.global_position.y, c.z)
 	_mat.set_shader_parameter("wave_time", SeaWaves.time())
+	_mat.set_shader_parameter("dyn_center", _foam.center)
 
 	_q_timer -= delta
 	if _q_timer <= 0.0:
@@ -172,6 +271,7 @@ func _process(delta: float) -> void:
 		_w_timer = 0.1
 		_update_weather(0.1)
 		_push_params()
+		_update_adaptive(0.1)
 	_update_underwater(delta, cam)
 	_update_audio(delta, cam)
 
@@ -192,7 +292,7 @@ func _update_weather(dt: float) -> void:
 	var wind: float = _num(_wc, "_wind_base", 0.15)
 	var rain: float = _num(_wc, "_rain", 0.0)
 	_gray = move_toward(_gray, clampf(_num(_wc, "_gray", 0.0), 0.0, 1.0), dt * 0.05)
-	var target: float = clampf(wind * 1.25 + rain * 0.08, 0.0, 1.0)
+	var target: float = clampf(0.42 + wind * 0.9 + rain * 0.08, 0.0, 1.0)   # never a mirror: the sea always has a swell
 	if _first:
 		_first = false
 		SeaWaves.swell = target
@@ -212,6 +312,8 @@ func _update_weather(dt: float) -> void:
 func _push_params() -> void:
 	var sw: float = SeaWaves.swell
 	_mat.set_shader_parameter("wave_amp", SeaWaves.amplitude())
+	_mat.set_shader_parameter("dyn_foam", _foam.texture())
+	_mat.set_shader_parameter("dyn_size", FoamField.SIZE)
 	_mat.set_shader_parameter("group_depth", SeaWaves.group_depth())
 	_mat.set_shader_parameter("wind_dir", SeaWaves.wind_dir)
 	_mat.set_shader_parameter("chop", 0.25 + 0.75 * sw)

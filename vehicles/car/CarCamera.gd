@@ -59,11 +59,18 @@ func _cin_start(p: CharacterPlayer, mode: int, dur: float, from: Dictionary) -> 
 func _cin_end(p: CharacterPlayer, release: bool) -> void:
 	_cin = 0
 	if _cin_locked_player and p != null and is_instance_valid(p):
-		p.controls_locked = false
+		p.set_lock(&"car_cin", false)
 	_cin_locked_player = false
 	if release and p != null and p._dc_active:
 		p._drive_cam_stamp = -1000
 		p._drive_cam_release()
+		if _cam_ign:   # the release put the normal (close) camera back: while he is still leaving the car it stays pulled back and ignores the car
+			p._first_person = false
+			p._target_spring_length = maxf(p._cam_distance, BOARD_CAM_ARM)
+			p.spring_arm.spring_length = p._target_spring_length   # no dip: the arm must not shrink to the close-camera length for a moment
+			for rid in [chassis.get_rid(), collision_rid]:
+				if (rid as RID).is_valid():
+					p.spring_arm.add_excluded_object(rid)
 
 
 func _cinema(p: CharacterPlayer, delta: float) -> void:
@@ -92,8 +99,15 @@ func _cinema(p: CharacterPlayer, delta: float) -> void:
 			var side2 := _side_pose()
 			side2["yaw"] = float(side2["yaw"]) + 0.12 * u
 			pose = _mix(_cin_from, side2, smoothstep(0.0, 1.0, minf(u / 0.30, 1.0)))
+		4:   # seated: the player camera glides into the driving camera (the hand-over at the end is invisible)
+			pose = _mix(_cin_from, _seat_pose(), smoothstep(0.0, 1.0, u))
+			if u >= 1.0 and state == S.SEATED:
+				_cam_ignore_car(p, false)
+				_cin_end(p, false)
+				_cam_reset = true
+				return
 		_:   # 3: back behind the player
-			pose = _mix(_cin_from, _walk_pose(p), smoothstep(0.0, 1.0, u))
+			pose = _mix(_cin_from, _door_view_pose(p), smoothstep(0.0, 1.0, u))
 	_cin_last = pose
 	p.drive_camera_rig({"anchor": pose["anchor"], "heading": pose["yaw"], "vel_yaw": pose["yaw"], "speed": 0.0, "slide": 0.0, "arm": pose["arm"],
 		"pitch": pose["pitch"], "fov": pose["fov"], "fp": pose["fp"], "exclude": collision_rid, "reset": true}, delta)

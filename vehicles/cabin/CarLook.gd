@@ -19,7 +19,6 @@ const MATS := {
 	"m5": Cars.M5.LOOK_MATS,
 	"landcruiser": Cars.LANDCRUISER.LOOK_MATS,
 	"nissan": Cars.NISSAN.LOOK_MATS,
-	"camry": Cars.CAMRY.LOOK_MATS,
 	"matv": Cars.MATV.LOOK_MATS,
 }
 ## الألوان الأصلية التقريبية (تظهر في دائرة اللون قبل ما تغيّر شي)
@@ -30,7 +29,6 @@ const DEFAULT_COLORS := {
 	"audi": Cars.AUDI.DEFAULT_COLORS,
 	"m5": Cars.M5.DEFAULT_COLORS,
 	"landcruiser": Cars.LANDCRUISER.DEFAULT_COLORS,
-	"camry": Cars.CAMRY.DEFAULT_COLORS,
 	"matv": Cars.MATV.DEFAULT_COLORS,
 	"nissan": Cars.NISSAN.DEFAULT_COLORS,
 }

@@ -4,7 +4,6 @@ extends RefCounted
 ## The wheel divides itself into exactly LIST.size() equal segments, so there are never empty slots.
 ## Use through:  const WeaponDB = preload("res://ui/WeaponDB.gd")
 
-const FpsMode = preload("res://world/maps/FpsMode.gd")
 
 ## id, name shown in the wheel centre / icon file, default magazine, default reserve, has_ammo  (id "pistol" = Beretta 92, icon pistol.png)
 ## Order = clockwise around the wheel. "fist" is always drawn at the bottom.
@@ -34,7 +33,7 @@ static func count() -> int:
 static func visible_indices() -> Array[int]:
 	var out: Array[int] = []
 	for i in LIST.size():
-		if FpsMode.active and String(LIST[i]["id"]) == "rpg":
+		if false and String(LIST[i]["id"]) == "rpg":
 			continue
 		out.append(i)
 	return out
@@ -63,7 +62,7 @@ static func data(index: int) -> Dictionary:
 
 static func select(index: int) -> void:
 	var i: int = posmod(index, LIST.size())
-	if FpsMode.active and String(LIST[i]["id"]) == "rpg":   # the FPS team map: no RPG
+	if false and String(LIST[i]["id"]) == "rpg":   # the FPS team map: no RPG
 		return
 	current = i
 
@@ -71,7 +70,7 @@ static func select(index: int) -> void:
 static func icon(id: String) -> Texture2D:
 	if not _tex.has(id):
 		var path := ICON_DIR % id
-		_tex[id] = load(path) if ResourceLoader.exists(path) else null
+		_tex[id] = ResourceTrace.load_res(path) if ResourceLoader.exists(path) else null
 	return _tex[id]
 
 

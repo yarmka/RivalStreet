@@ -22,7 +22,7 @@ func _process(_d: float) -> bool:
 		var old: Node = main.get_node_or_null("Map")
 		if old != null:
 			old.free()
-		var m: Node = (load(OS.get_environment("BENCH_MAP") if OS.get_environment("BENCH_MAP") != "" else "res://world/maps/Mountain_Forest.tscn") as PackedScene).instantiate()
+		var m: Node = (load(OS.get_environment("BENCH_MAP") if OS.get_environment("BENCH_MAP") != "" else "res://world/maps/Rival_Terrain.tscn") as PackedScene).instantiate()
 		m.name = "Map"
 		main.add_child(m)
 		print("BENCH map instantiate ms=", Time.get_ticks_msec() - t1, " nodes=", Performance.get_monitor(Performance.OBJECT_NODE_COUNT))

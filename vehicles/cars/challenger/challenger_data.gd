@@ -13,35 +13,8 @@ const PROFILE := {
 	"engine_sound": true,
 	# gearbox + engine: 8-speed auto, 6.4 V8 (NA): torque builds up slowly. gear_top = speed (m/s) at the rev limit in each gear, torque = [idle, rises-until, flat-until, drop-at-redline] (share of peak torque / of the rev range)
 	"mass": 1950.0, "stiff": 1.0, "arb": 1.0, "lsd": 0.3, "brake_bias": 0.62, "aero_front": 0.42, "roll_f": 0.66, "roll_r": 0.74, "launch": 24800.0, "power": 593500.0, "max_speed": 70.3, "top_kmh": 250.0, "gear_top": [14.8, 22.2, 33.2, 41.7, 54.0, 69.7, 83.0, 104.0], "torque": [0.72, 0.45, 0.6, 0.28], "drag": 0.52, "downforce": 0.35, "crr": 0.013, "drive": "rwd", "grip_f": 1.4, "grip_r": 1.38, "soft_grip": 0.5, "soft_roll": 5.0, "brake": 5000.0,   # Challenger (Hellcat Redeye): 807 hp, ~1950 kg, 0-100 ~4.4 s, 250 km/h, RWD
-	"exh_x": 0.574 * SIZE_MULT, "exh_x2": 0.473 * SIZE_MULT, "exh_y": 0.280 * SIZE_MULT, "exh_z": 0.111 * SIZE_MULT, "exh_r": 0.045}
+	"exh_x": 0.652, "exh_x2": 0.532, "exh_y": 0.319, "exh_z": 0.13, "exh_r": 0.045, "model_exhaust": true}
 
-# Challenger: door + spoiler exist in the glb; mirrors (one mesh for both sides) and the front / rear fascia are cut out
-const DAMAGE := {
-	"Driver_Door": {"find": "Driver_Door", "kind": "door", "hole": true, "mass": 38.0, "anchors": [{"n": Vector3(0.5, 0.5, 0.5), "limit": 520.0}]},
-	"Passenger_Door": {"kind": "door", "hole": true, "mass": 38.0,
-		"carve": [{"src": "Body_paint", "by": "mirror", "mirror_of": "Driver_Door"}, {"src": "Chrome_trim", "by": "mirror", "mirror_of": "Driver_Door"},
-			{"src": "Window_glass", "by": "mirror", "mirror_of": "Driver_Door"}],
-		"anchors": [{"n": Vector3(0.5, 0.5, 0.5), "limit": 520.0}]},
-	"Spoiler": {"find": "Spoiler", "kind": "door", "mass": 8.0, "anchors": [{"n": Vector3(0.5, 0.5, 0.5), "limit": 200.0}]},
-	"Part_MirrorPX": {"kind": "single", "sign": -1.0, "mass": 2.0,
-		"carve": [{"src": "Mirrors_shell", "by": "tri", "min": Vector3(0.0, -9, -9)}, {"src": "Mirrors_glass", "by": "tri", "min": Vector3(0.0, -9, -9)}],
-		"anchors": [{"n": Vector3(0.0, 0.3, 0.5), "limit": 140.0}]},
-	"Part_MirrorNX": {"kind": "single", "sign": 1.0, "mass": 2.0,
-		"carve": [{"src": "Mirrors_shell", "by": "tri"}, {"src": "Mirrors_glass", "by": "tri"}],
-		"anchors": [{"n": Vector3(1.0, 0.3, 0.5), "limit": 140.0}]},
-	"Part_BumperF": {"kind": "bar", "dir_z": 1.0, "mass": 20.0,
-		"carve": [{"src": "Grille", "by": "all"}, {"src": "Metal_front", "by": "all"}, {"src": "Black_metal", "by": "tri", "min": Vector3(-9, -9, 0.9)},
-			{"src": "Carbon_lower", "by": "tri", "min": Vector3(-9, -9, 0.88)}],
-		"anchors": [{"n": Vector3(1.0, 0.5, 0.5), "limit": 300.0}, {"n": Vector3(0.0, 0.5, 0.5), "limit": 300.0}]},
-	"Part_BumperR": {"kind": "bar", "dir_z": -1.0, "mass": 18.0,
-		"carve": [{"src": "Rear_black", "by": "all"}, {"src": "Carbon_lower", "by": "tri", "max": Vector3(9, 9, 0.1)}],
-		"anchors": [{"n": Vector3(1.0, 0.5, 0.5), "limit": 330.0}, {"n": Vector3(0.0, 0.5, 0.5), "limit": 330.0}]},
-	# the hood: the carbon panel in front of the windshield + the painted strips beside it (found from the mesh layout of the glb)
-	"Part_Hood": {"kind": "hood", "shape": true, "mass": 28.0,
-		"carve": [{"src": "Carbon_upper", "by": "tri", "min": Vector3(-9, -9, 0.743)},
-			{"src": "Body_paint", "by": "tri", "min": Vector3(-0.875, 0.46, 0.739), "max": Vector3(0.875, 9, 0.943)}],
-		"anchors": [{"n": Vector3(0.5, 0.5, 1.0), "limit": 260.0}, {"n": Vector3(0.5, 0.5, 0.0), "limit": 480.0, "after": 0}]},
-}
 
 const LOOK_MATS := {"body": ["Carosserie"], "rim": ["RIMS_BLACK"], "caliper": ["Material.009"], "light": ["Material.003"]}
 

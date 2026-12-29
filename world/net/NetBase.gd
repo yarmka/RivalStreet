@@ -1,4 +1,5 @@
 extends Node
+const FpsTeams = preload("res://world/net/FpsTeams.gd")
 ## الثوابت والمتغيرات والإشارات المشتركة
 
 const PP = preload("res://ui/PlayerProfile.gd")
@@ -25,7 +26,7 @@ signal fps_cd_changed       # عدّاد الاستعداد (من الهوست) 
 signal team_result(team: String, ok: bool)
 
 ## رقم نسخة البروتوكول: يرتفع كلما تغيّر شكل الحزم. الهوست يرفض من يدخل بنسخة مختلفة (بدل ما تنكسر الـRPC بصمت).
-const NET_PROTOCOL := 4   # 4: room password is sent as a salted hash
+const NET_PROTOCOL := 9   # 9: ragdoll pose stream (NetEvents._rag_pose); 8: the phone-map lock is gone from AdminState (its rpc functions were removed); 7: private phone messages (_dm_up / _dm_down); 6: ADPCM voice, animation ids in the light state packet, timestamps on shot effects; 5: password challenge-response; 4: salted hash
 const NET_DTLS := false    # true = encrypt room traffic (DTLS, self-signed cert); test on real devices before enabling
 ## قنوات منفصلة للأحداث الموثوقة: حزمة ضايعة في القتال ما تأخر الشات والبناء (والعكس). 0 = القناة الافتراضية (الدخول والفرق).
 ## (the numbers are written literally in the @rpc lines: an annotation needs a constant)
@@ -40,7 +41,7 @@ const ROOM_TTL := 5.0
 const CAR_BATCH := 4             # cars in one packet
 const SEND_INTERVAL := 0.05   # حتى 20 تحديث/ث عند الحركة (للاعبين القليلين؛ انظر _state_interval)
 const PEER_TIMEOUT_MIN := 4000   # ms: مهلة ENet أقصر من الافتراضي (30 ث) عشان اللاعب المنقطع يختفي أسرع
-const PEER_TIMEOUT_MAX := 12000
+const PEER_TIMEOUT_MAX := 16000   # (was 12000: a phone that is away for a few seconds - another app, the screen off - is not thrown out so fast)
 const LOST_WARN_S := 2.0     # لاعب ما وصلت منه حزمة هذي المدة = "ضعف اتصال"
 const LOST_HIDE_S := 8.0     # وهذي المدة = نخفي جسمه (ما نخلي شبح واقف)
 const IDLE_INTERVAL := 0.25   # وهو واقف: تحديث 4 مرات/ث (يمنع الاختفاء لو ضاعت حزمة، ولسا خفيف على الشبكة)
@@ -55,6 +56,7 @@ var _rl_stores: Dictionary = {}    # kind -> {peer -> [tokens, last ms]}  (rate 
 var _hit_bucket: Dictionary = {}   # attacker peer -> [tokens, last ms]  (rate limit of hits)
 var _shot_bucket: Dictionary = {}  # peer -> [tokens, last ms]           (rate limit of shot effects)
 var _react_bucket: Dictionary = {} # peer -> [tokens, last ms]           (rate limit of body reactions)
+var _contact_bucket: Dictionary = {} # peer -> [tokens, last ms]         (rate limit of wall contacts)
 var _my_hit_out: Dictionary = {}   # victim peer -> ms of my last hit on him (a kill reward is paid only for a victim I really hit)
 var _sent_meta := ""
 var _full_ms := 0
@@ -67,13 +69,8 @@ const VoiceChat = preload("res://world/VoiceChat.gd")
 const ExplosionFx = preload("res://weapons/ExplosionFx.gd")
 const BloodStainsScript = preload("res://world/BloodStains.gd")
 const BuildPieces = preload("res://ui/BuildPieces.gd")
-const MineState = preload("res://world/maps/MineState.gd")
-const FpsMode = preload("res://world/maps/FpsMode.gd")   # the FPS map has no vehicles: car / helicopter packets are ignored there
-const MineVeins = preload("res://world/maps/MineVeins.gd")
-const MineGear = preload("res://world/maps/MineGear.gd")
 const DronePuppet = preload("res://vehicles/drone/DronePuppet.gd")
 const SeaWaves = preload("res://world/SeaWaves.gd")
-const FpsTeams = preload("res://world/maps/FpsTeams.gd")
 const WeaponDB = preload("res://ui/WeaponDB.gd")
 const NetStatus = preload("res://world/net/NetStatus.gd")
 
@@ -94,6 +91,58 @@ var _found: Dictionary = {}   # ip -> {info.., "seen": float}
 var _avatars: Dictionary = {} # peer id -> Node3D
 var _authed: Dictionary = {}  # server: peer id -> true
 var _pending_pw := ""
+
+# ── Section 1: login protection ──
+const AUTH_TIMEOUT := 8.0          # s: a connection that is not authenticated by then is dropped
+const PW_MAX_FAILS := 3            # wrong passwords from one IP before it is locked out
+const PW_LOCK_MS := 60000          # lock-out time (ms)
+const MAX_CONN_PER_IP := 3         # connections one IP may hold at the same time
+const MAX_FOUND_ROOMS := 16        # rooms kept in the discovery list (a flood of fake rooms can not grow it)
+const DISC_MAX_BYTES := 1024       # a discovery packet bigger than this is ignored
+const AVATAR_MAX_BYTES := 80000    # (same limit as PlayerProfile.texture_from_bytes)
+const AVATAR_MIN_GAP_MS := 2000    # one peer may send a picture at most this often
+var _auth_nonce: Dictionary = {}   # host: peer id -> one-time challenge sent to that connection
+var _pw_fails: Dictionary = {}     # host: ip -> [wrong password count, last ms]
+var _avatar_last: Dictionary = {}  # peer id -> ms of the last picture accepted from him
+var _disc_last: Dictionary = {}    # "ip+kind" -> ms of the last discovery packet accepted
+
+# ── Section 2: sabotage / cheating ──
+# NOTE: the server RELAYS every guest->everybody RPC to the other guests (SceneMultiplayer.server_relay), BEFORE the host's own handler
+# runs. So a check that only the host does protects the host only: every check below is written to work on EVERY device
+# (the sender id is kept by the relay, and the bid of a piece carries its owner's peer id).
+const BUILD_MAX_PER_PEER := 500    # pieces one guest may own (the shared limit is BUILD_MAX_PIECES)
+const BUILD_HIT_CAP := 300.0       # BuildPiece.MAX_HIT: the most one hit counts before the material multiplier
+const CAR_CLAIM_STALE_MS := 2500   # a driver who sent nothing for this long no longer "holds" his car
+const CAR_TAKEOVER_RANGE := 60.0   # m: to start driving a car somebody parked you must be next to it
+const CAR_STATE_IDLE := 0          # CarBase.S.IDLE
+const NPC_HEAVY_DMG := 250.0       # a citizen hit above this is a "heavy" hit (explosion / car / sniper): limited separately
+# weapon id -> [max damage of one hit, hits per second (sustained), burst]. (Max = head zone x the weapon's multiplier, + 5 %.)
+const WEAPON_NET_LIMITS := {
+	"pistol": [58.0, 12.0, 8.0],
+	"uzi": [44.0, 24.0, 16.0],
+	"m4": [58.0, 16.0, 10.0],
+	"akm": [73.0, 14.0, 10.0],
+	"shotgun": [32.0, 12.0, 16.0],
+	"sniper": [150.0, 3.0, 3.0],
+	"heli_gun": [150.0, 40.0, 60.0],
+}
+const WEAPON_NET_OTHER := [60.0, 12.0, 12.0]   # any other weapon id (fists ...)
+var _car_claim: Dictionary = {}    # car path -> [peer, ms of his last packet, parked?]: who drives / parked it last
+
+# ── Section 3: performance / bandwidth ──
+var _anim_tx: Dictionary = {}      # me: animation state name -> [id, times taught, last teach ms]  (the light state packet sends the 1-byte id)
+var _anim_rx: Dictionary = {}      # peer -> {id: name}  (what each peer taught me)
+var _anim_last: Dictionary = {}    # peer -> his last animation state name (an unknown id keeps it)
+var _later_q: Array = []           # [due ms, Callable]: effects that wait for the sender's drawn body (one queue instead of a SceneTreeTimer per shot)
+var _cars_cache: Array = []
+var _cars_cache_ms := -100000
+
+# ── Section 4: stability ──
+const BUILD_SNAP_BATCH := 100      # pieces per message when a late joiner gets the built world
+const BUILD_SNAP_GAP := 0.15       # s between two of those messages (the other events on the channel are not stuck behind one huge message)
+const REJOIN_RESTORE_MS := 60000   # a player who comes back with the same name within this time gets his team back
+var _recent_left: Dictionary = {}  # host: player name -> [team, ms he left]
+var _last_join: Dictionary = {}    # guest: ip / port / name / password hash of the room I joined last (rejoin_last)
 var _my_name := "Player"
 var _tok := str(randi())
 var _pics: Dictionary = {}      # peer id -> Texture2D
@@ -125,9 +174,7 @@ const FPS_WIN_SCORE: int = 5
 const FPS_ROUND_GAP: float = 6.0   # مدة المشهد السينمائي بين الجولات
 const FPS_OVER_GAP: float = 10.0   # مدة شاشة نهاية المباراة قبل الرجوع لاختيار الفريق
 const FPS_PRIZE: int = 900          # ريال لكل لاعب في الفريق الفائز
-const FpsMatchEndScript = preload("res://ui/FpsMatchEnd.gd")
 const FPS_START_DELAY: float = 1.2   # بعد ما الكل يرجع لمربعه، ننتظر لين توصل حالاتهم للهوست ثم تبدأ الجولة
-const FpsRoundCinematicScript = preload("res://ui/FpsRoundCinematic.gd")
 
 var fps: Dictionary = {"on": false, "red": 0, "blue": 0, "round": 0, "phase": "off", "winner": ""}
 var _fps_alive: Dictionary = {}   # peer id -> true (أحياء الجولة الحالية)
@@ -138,7 +185,6 @@ var _fps_prev_phase: String = ""
 var _fps_cine: Node = null
 var _fps_end: Node = null
 var _fps_paid: bool = false
-const FpsBotMatchScript = preload("res://world/maps/FpsBotMatch.gd")
 var room_bots: Node = null      # مباراة الروم: روبوتات تكمّل الفرق (الهوست فقط، FpsBotMatch بوضع الروم) وإلا null
 var room_bot_fill: int = 0      # الهوست يختار: 0 بدون روبوتات، 2/3/4 = نكمّل كل فريق لين هالعدد
 var room_bot_level: int = 1     # مستوى روبوتات الروم (0 سهل، 1 متوسط، 2 صعب)
@@ -197,9 +243,7 @@ var _pending_net_t := 0.0
 
 
 # ───────────── التعدين: القبعة والمعول وعروق الخام ─────────────
-var _my_mining := false
 var _gear_resend := false
-var _gear_flags: Dictionary = {}     # peer -> true while he is inside a cave (helmet + pickaxe on his body)
 var _vein_db: Dictionary = {}        # "cave:index" -> [hp, msec when it changed]
 var _pending_veins: Dictionary = {}  # "cave:index" -> [hp, age msec]: arrived before the cave existed here
 

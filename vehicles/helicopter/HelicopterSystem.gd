@@ -1,6 +1,4 @@
 extends Node
-const FpsMode = preload("res://world/maps/FpsMode.gd")
-const MineState = preload("res://world/maps/MineState.gd")
 ## The MH-6 helicopter is NOT in the world at the start: it waits hidden far outside the map (STASH_POS) until the player calls it from the phone
 ## (cars app -> "طلب"). request_helicopter(callback): moves it to a free spot AROUND the player (flat ground, enough room for the body / rotor,
 ## nothing between the player and it). callback gets {"ok": bool, "msg": String}.  Same idea as vehicles/CarSystem.gd.
@@ -11,6 +9,7 @@ const DISTS: Array[float] = [8.0, 10.0, 12.0, 15.0, 19.0, 24.0, 30.0]   # distan
 const STEPS := 16                                                     # directions tried per distance (22.5 deg apart)
 const LIFT := 0.35                                                    # the free-space box starts this high above the ground
 const MAX_STEP_Y := 0.6                                               # the spot may differ this much in height from the player's feet
+const HILL_GRADE := 0.22                                              # how much the street may climb per metre to the spot (city hills)
 const MAX_FLAT_DY := 0.3                                              # the ground under the skids may differ this much (relaxed: double)
 # free space (box half sizes: sideways, height, lengthways) and its centre offset along the nose (model: origin under the mast, nose = +Z)
 const FULL_HALF := Vector3(4.2, 1.5, 5.0)     # rotor disc + tail boom
@@ -30,7 +29,7 @@ func _ready() -> void:
 
 
 func _spawn_heli() -> HelicopterVehicle:
-	var ps := load(HELI_SCENE) as PackedScene
+	var ps := ResourceTrace.load_res(HELI_SCENE) as PackedScene
 	if ps == null:
 		push_warning("HelicopterSystem: scene not found: " + HELI_SCENE)
 		return null
@@ -65,11 +64,11 @@ func _physics_process(_d: float) -> void:
 
 ## The physics queries must run inside the physics step, so the request is answered on the next physics frame.
 func request_helicopter(callback: Callable) -> void:
-	if FpsMode.active:   # the FPS team map: no vehicles
+	if false:   # the FPS team map: no vehicles
 		if callback.is_valid():
 			callback.call({"ok": false, "msg": "غير متاح في هذا الماب"})
 		return
-	if MineState.is_inside():   # inside a mining cave: no vehicles / drones
+	if false:   # inside a mining cave: no vehicles / drones
 		if callback.is_valid():
 			callback.call({"ok": false, "msg": "لا يمكن الطلب داخل المنجم"})
 		return
@@ -140,15 +139,17 @@ func _check_spot(space: PhysicsDirectSpaceState3D, ex: Array[RID], player_pos: V
 	var basis := Basis(Vector3.UP, atan2(dir.x, dir.z))   # model +Z (the nose) = dir
 	var relaxed := _pass >= 1
 	var g := _ground(space, ex, Vector3(spot.x, player_pos.y, spot.z))
-	if g.is_empty() or absf(float(g["y"]) - player_pos.y) > MAX_STEP_Y or float(g["ny"]) < (0.85 if relaxed else 0.93):
+	if g.is_empty() or absf(float(g["y"]) - player_pos.y) > MAX_STEP_Y + Vector2(spot.x - player_pos.x, spot.z - player_pos.z).length() * HILL_GRADE or float(g["ny"]) < (0.85 if relaxed else 0.93):
 		return {}
 	var gy: float = g["y"]
 	# the ground under the skids must be as flat as under the mast
 	for sp in SKID_PTS:
 		var cp: Vector3 = Vector3(spot.x, 0.0, spot.z) + basis * Vector3(sp.x, 0.0, sp.y)
 		var cg := _ground(space, ex, Vector3(cp.x, player_pos.y, cp.z))
-		if cg.is_empty() or absf(float(cg["y"]) - gy) > (MAX_FLAT_DY * 2.0 if relaxed else MAX_FLAT_DY):
+		if cg.is_empty() or absf(float(cg["y"]) - _on_plane(g, spot, cp)) > (MAX_FLAT_DY * 2.0 if relaxed else MAX_FLAT_DY):
 			return {}
+	# lean with the ground so no skid starts inside the hill
+	basis = Basis(Quaternion(Vector3.UP, g["n"] as Vector3)) * basis
 	# nothing inside the space it needs
 	var half := BODY_HALF if _pass == 2 else FULL_HALF
 	var off_z := BODY_OFF_Z if _pass == 2 else FULL_OFF_Z
@@ -156,7 +157,7 @@ func _check_spot(space: PhysicsDirectSpaceState3D, ex: Array[RID], player_pos: V
 	box.size = half * 2.0
 	var sq := PhysicsShapeQueryParameters3D.new()
 	sq.shape = box
-	sq.transform = Transform3D(basis, Vector3(spot.x, gy + LIFT + half.y, spot.z) + basis * Vector3(0.0, 0.0, off_z))
+	sq.transform = Transform3D(basis, Vector3(spot.x, gy, spot.z) + basis * Vector3(0.0, LIFT + half.y, off_z))
 	sq.collision_mask = 1
 	sq.exclude = ex
 	if not space.intersect_shape(sq, 1).is_empty():
@@ -177,4 +178,10 @@ func _ground(space: PhysicsDirectSpaceState3D, ex: Array[RID], at: Vector3) -> D
 	var h := space.intersect_ray(q)
 	if h.is_empty():
 		return {}
-	return {"y": (h["position"] as Vector3).y, "ny": (h["normal"] as Vector3).y}
+	return {"y": (h["position"] as Vector3).y, "ny": (h["normal"] as Vector3).y, "n": h["normal"] as Vector3}
+
+
+## Height that the ground plane under `spot` (hit `g`) has at point `at`.
+func _on_plane(g: Dictionary, spot: Vector3, at: Vector3) -> float:
+	var n: Vector3 = g["n"]
+	return float(g["y"]) - (n.x * (at.x - spot.x) + n.z * (at.z - spot.z)) / maxf(n.y, 0.5)

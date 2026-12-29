@@ -9,8 +9,11 @@ const WreckFx = preload("res://world/police/PoliceWreckFx.gd")
 const MAX_DEBRIS := 16        # all police wrecks together: the oldest piece is removed first
 const LIFE_S := 14.0          # s a piece stays on the ground, then it shrinks away
 const MIN_TRIS := 10
+const CutBank = preload("res://boot/MeshBank.gd")   # the finished cut is baked (surface_get_arrays = a GPU sync per surface on the phone)
 static var _live: Array = []
 static var _shader: Shader
+static var _cache: Dictionary = {}   # car_id -> pre-cut meshes
+static var _piece_mat: ShaderMaterial
 
 
 static func _soot_shader() -> Shader:
@@ -100,18 +103,37 @@ static func _regions(boxes: Array) -> Array:
 	return r
 
 
-## Cuts the pieces out of the car's meshes and throws them away from `blast`.
-static func explode(car: Node3D, model: Node3D, boxes: Array, blast: Vector3) -> void:
-	if car == null or model == null or boxes.is_empty() or not car.is_inside_tree():
-		return
-	var scene := car.get_tree().current_scene
-	if scene == null:
-		return
+## The cut is the same for every car of a model: it is computed once (on the loading screen) and reused by every explosion.
+## Returns {"regs", "swaps": [[node path from the model, remaining mesh]], "pieces": {region index: ArrayMesh}}.
+static func prepare(id: String, car: Node3D, model: Node3D, boxes: Array) -> Dictionary:
+	if _cache.has(id):
+		return _cache[id]
 	var regs := _regions(boxes)
-	var inv := car.global_transform.affine_inverse()
-	var tris: Array = []   # per region: [[mesh_instance, surface, PackedInt32Array of triangle first-indices]]
-	for i in regs.size():
-		tris.append([])
+	# BAKED: same meshes + same transforms + same regions = same cut. On a hit no surface_get_arrays is called at all.
+	var bkey := ""
+	var sigs := PackedStringArray()
+	for n0 in model.find_children("*", "MeshInstance3D", true, false):
+		var m0 := n0 as MeshInstance3D
+		if m0 == null or m0.mesh == null or _is_wheel(m0, model) or _is_glass(m0) or _is_inside(m0, model):
+			continue
+		var am0 := m0.mesh as ArrayMesh
+		if am0 == null:
+			sigs.clear()
+			break
+		sigs.append(String(model.get_path_to(m0)) + "#" + CutBank.mesh_sig(am0) + "@" + CutBank.xf_str(_rel(m0, car)))
+	if not sigs.is_empty():
+		var rs := PackedStringArray()
+		for rg in regs:
+			rs.append(String(rg[0]) + CutBank.aabb_str(rg[1]))
+		bkey = CutBank.hash_of("cut1|%d|" % MIN_TRIS + "|".join(sigs) + "|" + ",".join(rs))
+		var hit: Variant = CutBank.fetch("police_cut", bkey)
+		if hit != null:
+			var built: Dictionary = _from_bank(model, regs, hit)
+			if not built.is_empty():
+				_cache[id] = built
+				return built
+	var rec_swaps: Array = []    # for the bank: [{"p": path, "surfs": [{"si", "prim", "a"}]}]
+	var rec_pieces: Dictionary = {}   # region -> [{"p", "si", "a"}]
 	var cnt: Array = []
 	cnt.resize(regs.size())
 	cnt.fill(0)
@@ -120,7 +142,7 @@ static func explode(car: Node3D, model: Node3D, boxes: Array, blast: Vector3) ->
 		var mi := n as MeshInstance3D
 		if mi == null or mi.mesh == null or _is_wheel(mi, model) or _is_glass(mi) or _is_inside(mi, model):
 			continue
-		var to_car: Transform3D = inv * mi.global_transform
+		var to_car: Transform3D = _rel(mi, car)
 		for si in mi.mesh.get_surface_count():
 			var arrays := mi.mesh.surface_get_arrays(si)
 			var vs = arrays[Mesh.ARRAY_VERTEX]
@@ -147,10 +169,139 @@ static func explode(car: Node3D, model: Node3D, boxes: Array, blast: Vector3) ->
 					any = true
 			if any:
 				cuts.append([mi, si, arrays, idx, reg, to_car])
-	var bodies: Dictionary = {}   # region index -> RigidBody3D
-	for ri in regs.size():
-		if cnt[ri] < MIN_TRIS:
+	var pieces: Dictionary = {}
+	var by_mesh: Dictionary = {}   # mesh instance -> {surface: [arrays, idx, reg, to_car]}
+	for cut in cuts:
+		if not by_mesh.has(cut[0]):
+			by_mesh[cut[0]] = {}
+		by_mesh[cut[0]][cut[1]] = [cut[2], cut[3], cut[4], cut[5]]
+	var swaps: Array = []
+	for mi: MeshInstance3D in by_mesh.keys():
+		var nm := ArrayMesh.new()
+		var overrides: Array = []
+		var rec_surfs: Array = []
+		for si in mi.mesh.get_surface_count():
+			var mat := mi.mesh.surface_get_material(si)
+			var ov := mi.get_surface_override_material(si)
+			var arrays: Array
+			var prim: int = MeshSafe.prim(mi.mesh, si)
+			if not by_mesh[mi].has(si):
+				arrays = mi.mesh.surface_get_arrays(si)
+			else:
+				var d: Array = by_mesh[mi][si]
+				arrays = (d[0] as Array).duplicate()
+				var idx: PackedInt32Array = d[1]
+				var reg: PackedInt32Array = d[2]
+				var to_car: Transform3D = d[3]
+				var vs: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+				var ns = arrays[Mesh.ARRAY_NORMAL]
+				var uv = arrays[Mesh.ARRAY_TEX_UV]
+				var keep := PackedInt32Array()
+				var per: Dictionary = {}
+				for t in reg.size():
+					var ri: int = reg[t]
+					if ri < 0 or cnt[ri] < MIN_TRIS:
+						keep.append(idx[t * 3]); keep.append(idx[t * 3 + 1]); keep.append(idx[t * 3 + 2])
+						continue
+					if not per.has(ri):
+						per[ri] = [PackedVector3Array(), PackedVector3Array(), PackedVector2Array()]
+					var ctr: Vector3 = (regs[ri][1] as AABB).get_center()
+					for k in 3:
+						var vi: int = idx[t * 3 + k]
+						per[ri][0].append(to_car * vs[vi] - ctr)
+						per[ri][1].append((to_car.basis * ns[vi]).normalized() if ns != null else Vector3.UP)
+						per[ri][2].append(uv[vi] if uv != null else Vector2.ZERO)
+				for ri in per.keys():
+					var pa: Array = []
+					pa.resize(Mesh.ARRAY_MAX)
+					pa[Mesh.ARRAY_VERTEX] = per[ri][0]
+					pa[Mesh.ARRAY_NORMAL] = per[ri][1]
+					pa[Mesh.ARRAY_TEX_UV] = per[ri][2]
+					if not pieces.has(ri):
+						pieces[ri] = ArrayMesh.new()
+					var am: ArrayMesh = pieces[ri]
+					am.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, pa)
+					if not rec_pieces.has(ri):
+						rec_pieces[ri] = []
+					rec_pieces[ri].append({"p": String(model.get_path_to(mi)), "si": si, "a": pa})
+					am.surface_set_material(am.get_surface_count() - 1, ov if ov != null else mat)
+				if keep.is_empty():
+					continue
+				arrays[Mesh.ARRAY_INDEX] = keep
+				prim = Mesh.PRIMITIVE_TRIANGLES
+			nm.add_surface_from_arrays(prim, arrays)
+			nm.surface_set_material(nm.get_surface_count() - 1, mat)
+			overrides.append(ov)
+			rec_surfs.append({"si": si, "prim": prim, "a": arrays})
+		swaps.append([model.get_path_to(mi), nm, overrides])
+		rec_swaps.append({"p": String(model.get_path_to(mi)), "surfs": rec_surfs})
+	_cache[id] = {"regs": regs, "swaps": swaps, "pieces": pieces}
+	if bkey != "":
+		CutBank.put("police_cut", bkey, {"swaps": rec_swaps, "pieces": rec_pieces})
+	return _cache[id]
+
+
+## Rebuilds the cut from the baked arrays (materials are taken from the live model again, by node path + surface index).
+static func _from_bank(model: Node3D, regs: Array, hit: Dictionary) -> Dictionary:
+	var swaps: Array = []
+	var pieces: Dictionary = {}
+	for sw in hit.get("swaps", []):
+		var mi := model.get_node_or_null(NodePath(String(sw["p"]))) as MeshInstance3D
+		if mi == null or mi.mesh == null:
+			return {}   # the model changed: compute live
+		var nm := ArrayMesh.new()
+		var overrides: Array = []
+		for sf in sw["surfs"]:
+			var si: int = int(sf["si"])
+			nm.add_surface_from_arrays(int(sf["prim"]), sf["a"])
+			nm.surface_set_material(nm.get_surface_count() - 1, mi.mesh.surface_get_material(si))
+			overrides.append(mi.get_surface_override_material(si))
+		swaps.append([model.get_path_to(mi), nm, overrides])
+	var pcs: Dictionary = hit.get("pieces", {})
+	for ri in pcs.keys():
+		var am := ArrayMesh.new()
+		for pr in pcs[ri]:
+			var src := model.get_node_or_null(NodePath(String(pr["p"]))) as MeshInstance3D
+			if src == null or src.mesh == null:
+				return {}
+			var si: int = int(pr["si"])
+			am.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, pr["a"])
+			var ov := src.get_surface_override_material(si)
+			am.surface_set_material(am.get_surface_count() - 1, ov if ov != null else src.mesh.surface_get_material(si))
+		pieces[int(ri)] = am
+	return {"regs": regs, "swaps": swaps, "pieces": pieces}
+
+
+static func _rel(n: Node3D, root: Node3D) -> Transform3D:
+	var xf := Transform3D.IDENTITY
+	var c: Node = n
+	while c != null and c != root:
+		if c is Node3D:
+			xf = (c as Node3D).transform * xf
+		c = c.get_parent()
+	return xf
+
+
+## Swaps in the pre-cut meshes and throws the pieces away from `blast`.
+static func explode(car: Node3D, model: Node3D, boxes: Array, blast: Vector3) -> void:
+	if car == null or model == null or boxes.is_empty() or not car.is_inside_tree():
+		return
+	var scene := car.get_tree().current_scene
+	if scene == null:
+		return
+	var data := prepare(String(car.get("car_id")), car, model, boxes)
+	var regs: Array = data["regs"]
+	for sw in data["swaps"]:
+		var mi := model.get_node_or_null(sw[0]) as MeshInstance3D
+		if mi == null:
 			continue
+		mi.mesh = sw[1]
+		for i in mi.mesh.get_surface_count():
+			mi.set_surface_override_material(i, sw[2][i])
+	if _piece_mat == null:
+		_piece_mat = _mat(Transform3D.IDENTITY, 0.0)
+	var bodies: Dictionary = {}
+	for ri in data["pieces"].keys():
 		var box: AABB = regs[ri][1]
 		var rb := RigidBody3D.new()
 		rb.name = "Debris_" + String(regs[ri][0])
@@ -160,76 +311,23 @@ static func explode(car: Node3D, model: Node3D, boxes: Array, blast: Vector3) ->
 		rb.linear_damp = 0.15
 		rb.angular_damp = 0.8
 		rb.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
-		scene.add_child(rb)
-		rb.global_transform = car.global_transform * Transform3D(Basis.IDENTITY, box.get_center())
 		var cs := CollisionShape3D.new()
 		var bs := BoxShape3D.new()
 		bs.size = Vector3(maxf(box.size.x, 0.15), maxf(box.size.y * 0.5, 0.08), maxf(box.size.z, 0.15))
 		cs.shape = bs
 		rb.add_child(cs)
+		var pm := MeshInstance3D.new()
+		pm.mesh = data["pieces"][ri]
+		pm.set_meta("debris", true)
+		pm.material_overlay = _piece_mat
+		pm.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		rb.add_child(pm)
+		scene.add_child(rb)
+		rb.global_transform = car.global_transform * Transform3D(Basis.IDENTITY, box.get_center())
 		bodies[ri] = rb
-	for cut in cuts:
-		var mi: MeshInstance3D = cut[0]
-		var si: int = cut[1]
-		var arrays: Array = cut[2]
-		var idx: PackedInt32Array = cut[3]
-		var reg: PackedInt32Array = cut[4]
-		var to_car: Transform3D = cut[5]
-		var vs: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
-		var ns = arrays[Mesh.ARRAY_NORMAL]
-		var uv = arrays[Mesh.ARRAY_TEX_UV]
-		var mat := mi.mesh.surface_get_material(si)
-		if mi.get_surface_override_material(si) != null:
-			mat = mi.get_surface_override_material(si)
-		var keep := PackedInt32Array()
-		var per: Dictionary = {}
-		for t in reg.size():
-			var ri: int = reg[t]
-			if ri < 0 or not bodies.has(ri):
-				keep.append(idx[t * 3]); keep.append(idx[t * 3 + 1]); keep.append(idx[t * 3 + 2])
-				continue
-			if not per.has(ri):
-				per[ri] = [PackedVector3Array(), PackedVector3Array(), PackedVector2Array()]
-			var ctr: Vector3 = (regs[ri][1] as AABB).get_center()
-			for k in 3:
-				var vi: int = idx[t * 3 + k]
-				(per[ri][0] as PackedVector3Array).append(to_car * vs[vi] - ctr)
-				(per[ri][1] as PackedVector3Array).append((to_car.basis * ns[vi]).normalized() if ns != null else Vector3.UP)
-				(per[ri][2] as PackedVector2Array).append(uv[vi] if uv != null else Vector2.ZERO)
-		for ri in per.keys():
-			var pa: Array = []
-			pa.resize(Mesh.ARRAY_MAX)
-			pa[Mesh.ARRAY_VERTEX] = per[ri][0]
-			pa[Mesh.ARRAY_NORMAL] = per[ri][1]
-			pa[Mesh.ARRAY_TEX_UV] = per[ri][2]
-			var am := ArrayMesh.new()
-			am.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, pa)
-			if mat != null:
-				am.surface_set_material(0, mat)
-			var pm := MeshInstance3D.new()
-			pm.mesh = am
-			pm.set_meta("debris", true)
-			pm.material_overlay = _mat(Transform3D.IDENTITY, 0.0)
-			pm.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			(bodies[ri] as RigidBody3D).add_child(pm)
-		# the car's own mesh keeps only the triangles that were not cut (a new mesh: the glb mesh is shared by every car of this model)
-		var nm := ArrayMesh.new()
-		for s2 in mi.mesh.get_surface_count():
-			var a2 := arrays if s2 == si else mi.mesh.surface_get_arrays(s2)
-			if s2 == si:
-				a2 = arrays.duplicate()
-				a2[Mesh.ARRAY_INDEX] = keep
-			if s2 == si and keep.is_empty():
-				continue
-			nm.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES if s2 == si else MeshSafe.prim(mi.mesh, s2), a2)
-			nm.surface_set_material(nm.get_surface_count() - 1, mi.mesh.surface_get_material(s2))
-		mi.mesh = nm
 	# fling + clean up
 	for ri in bodies.keys():
 		var rb: RigidBody3D = bodies[ri]
-		if rb.get_child_count() < 2:
-			rb.queue_free()
-			continue
 		var away: Vector3 = rb.global_position - blast
 		away.y = 0.0
 		away = away.normalized() if away.length() > 0.1 else Vector3(randf_range(-1.0, 1.0), 0.0, randf_range(-1.0, 1.0)).normalized()
@@ -245,6 +343,16 @@ static func explode(car: Node3D, model: Node3D, boxes: Array, blast: Vector3) ->
 		var old = _live.pop_front()
 		if is_instance_valid(old):
 			old.queue_free()
+
+
+## Loading screen: draws the soot shader once so the first explosion does not compile it.
+static func warm_soot(vp: Node, at: Vector3) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	mi.mesh = BoxMesh.new()
+	mi.material_overlay = _mat(Transform3D.IDENTITY, 0.0)
+	vp.add_child(mi)
+	mi.global_position = at
+	return mi
 
 
 static func _fade(rb: RigidBody3D) -> void:

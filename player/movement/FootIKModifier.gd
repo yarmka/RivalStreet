@@ -21,6 +21,10 @@ var anim_ankle: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO]   # world position
 var leg_length: float = 0.9                      # world metres, hip to ankle
 var pelvis_offset: float = 0.0                   # current hips shift in world metres (<= 0)
 var ready_ok: bool = false
+var anim_toe: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO]     # world position of each toe bone (= ankle when there is none)
+var _toe_ids: Array[int] = []
+var _lock_yaw: Array[float] = [0.0, 0.0]         # world yaw each planted foot keeps
+var _yaw_locked: Array[bool] = [false, false]
 
 var _ids: Array[int] = []
 var _resolved: bool = false
@@ -36,6 +40,7 @@ func reset_state() -> void:
 	pelvis_offset = 0.0
 	_tilt = [Quaternion.IDENTITY, Quaternion.IDENTITY]
 	_locked = [false, false]
+	_yaw_locked = [false, false]
 
 
 func _process_modification_with_delta(delta: float) -> void:
@@ -66,6 +71,14 @@ func _resolve(sk: Skeleton3D) -> void:
 			_ids.clear()
 			return
 		_ids.append(id)
+	_toe_ids.clear()
+	for toe_name in ["LeftToeBase", "RightToeBase"]:
+		var toe: int = -1
+		for prefix in PREFIXES:
+			toe = sk.find_bone(prefix + toe_name)
+			if toe >= 0:
+				break
+		_toe_ids.append(toe)
 
 
 func apply_now(delta: float) -> void:
@@ -95,6 +108,7 @@ func apply_now(delta: float) -> void:
 		var knee: Vector3 = xf * sk.get_bone_global_pose(_ids[b + 1]).origin
 		var ankle: Vector3 = xf * sk.get_bone_global_pose(_ids[b + 2]).origin
 		anim_ankle[s] = ankle
+		anim_toe[s] = xf * sk.get_bone_global_pose(_toe_ids[s]).origin if _toe_ids.size() == 2 and _toe_ids[s] >= 0 else ankle
 		leg_sum += hip.distance_to(knee) + knee.distance_to(ankle)
 		foot_basis.append(sk.get_bone_global_pose(_ids[b + 2]).basis.orthonormalized())
 		if _h0[s] < 0.0:
@@ -108,7 +122,9 @@ func apply_now(delta: float) -> void:
 	for s in 2:
 		var above: float = anim_ankle[s].y - floor_y - _h0[s]
 		plant[s] = 1.0 - smoothstep(T.IK_PLANT_LO * leg_length, T.IK_PLANT_HI * leg_length, above)
-		eff[s] = clampf(delta_y[s], -max_off, max_off) * plant[s] * weight
+		var up_or_down: float = clampf(delta_y[s], -max_off, max_off)
+		# higher ground lifts a swinging foot too (it clears the tread instead of popping onto it when it lands)
+		eff[s] = up_or_down * (1.0 if up_or_down > 0.0 else plant[s]) * weight
 
 	# hips: down by the lowest reach (never up)
 	var pelvis_target: float = 0.0
@@ -160,7 +176,7 @@ func apply_now(delta: float) -> void:
 		_tilt[s] = _tilt[s].slerp(tilt_goal, 1.0 - exp(-T.IK_TILT_SMOOTH * delta))
 		if _tilt[s].get_angle() < 0.002:
 			_tilt[s] = Quaternion.IDENTITY
-		want = _tilt[s]
+		want = _tilt[s] * Quaternion(Vector3.UP, _yaw_hold(s, plant[s]))
 		var parent_basis: Basis = sk.get_bone_global_pose(knee_id).basis.orthonormalized()
 		var desired: Basis = sk_inv * Basis(want) * sk_basis * foot_basis[s]
 		sk.set_bone_pose_rotation(foot_id, (parent_basis.inverse() * desired).get_rotation_quaternion())
@@ -188,6 +204,26 @@ func _lock_goal(s: int, anim_xz: Vector2, plant_amount: float) -> Vector2:
 		off = _lock[s] - anim_xz
 	var k: float = clampf(smoothstep(T.IK_LOCK_OFF, T.IK_LOCK_ON, plant_amount) * T.IK_LOCK_STRENGTH * weight, 0.0, 1.0)
 	return anim_xz + off * k
+
+
+## A planted foot keeps pointing the same way while the body turns over it (up to IK_LOCK_MAX_YAW_DEG). Returns the counter-turn.
+func _yaw_hold(s: int, plant_amount: float) -> float:
+	var f: Vector3 = anim_toe[s] - anim_ankle[s]
+	if not T.IK_LOCK_ENABLED or weight <= 0.001 or plant_amount < T.IK_LOCK_OFF or Vector2(f.x, f.z).length() < 0.01:
+		_yaw_locked[s] = false
+		return 0.0
+	var now_yaw: float = atan2(f.x, f.z)
+	if not _yaw_locked[s]:
+		if plant_amount >= T.IK_LOCK_ON:
+			_yaw_locked[s] = true
+			_lock_yaw[s] = now_yaw
+		return 0.0
+	var limit: float = deg_to_rad(T.IK_LOCK_MAX_YAW_DEG)
+	var off: float = angle_difference(now_yaw, _lock_yaw[s])
+	if absf(off) > limit:
+		off = clampf(off, -limit, limit)
+		_lock_yaw[s] = now_yaw + off
+	return off * smoothstep(T.IK_LOCK_OFF, T.IK_LOCK_ON, plant_amount) * weight
 
 
 ## Two-bone IK in world space. Moves the ankle to `goal`; the knee bends towards the side it already bent to.

@@ -11,7 +11,6 @@ extends RefCounted
 ## Edit the numbers below to change the economy.
 
 const PP = preload("res://ui/PlayerProfile.gd")
-const FpsMode = preload("res://world/maps/FpsMode.gd")   # FPS team map: no money system (nothing is paid, spent or lost)
 
 const SAVE := "user://wallet.cfg"
 const SAVE_VERSION := 2           # (only written in the file; nothing is ever reset because of it)
@@ -47,7 +46,7 @@ static func balance() -> int:
 
 
 static func add(n: int, tag: String = "") -> void:
-	if n <= 0 or FpsMode.active or PP.is_dev():
+	if n <= 0 or false or PP.is_dev():
 		return
 	money = balance() + n
 	_changed(n, tag)
@@ -75,7 +74,7 @@ static func spend(n: int) -> bool:
 
 ## Takes up to n from the balance (a penalty, not a purchase): never goes below 0. Returns what was really taken.
 static func lose(n: int, tag: String = "death") -> int:
-	if n <= 0 or FpsMode.active or PP.is_dev():
+	if n <= 0 or false or PP.is_dev():
 		return 0
 	var took: int = mini(n, balance())
 	if took <= 0:
@@ -101,7 +100,7 @@ static func icon() -> Texture2D:
 	if not _icon_checked:
 		_icon_checked = true
 		if ResourceLoader.exists(ICON_PATH):
-			_icon = load(ICON_PATH) as Texture2D
+			_icon = ResourceTrace.load_res(ICON_PATH) as Texture2D
 	return _icon
 
 

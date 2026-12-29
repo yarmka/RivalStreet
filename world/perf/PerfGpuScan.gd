@@ -11,6 +11,7 @@ const GPU_MAX_MESHES: int = 30
 const GPU_MAX_LIGHTS: int = 20
 const GPU_MAX_VIEWPORTS: int = 20
 const GPU_CHUNK: int = 5500
+const GPU_COUNTDOWN: int = 10   # seconds between the button and the first measurement (time to close the menu and stand still)
 # اختبارات الاختبار الشامل اللي ما لها علاقة بالـGPU (فيزياء/صوت/تصادم) نتخطاها لتوفير الوقت
 const GPU_SKIP_WORDS: Array[String] = []   # nothing is skipped: every item is turned off one by one
 
@@ -156,28 +157,9 @@ func _gpu_row(name: String, cnt: String, m: Dictionary, base: Dictionary) -> Str
 		int(m["draw"]), int(float(base["draw"]) - float(m["draw"])), float(m["tri"]), float(base["tri"]) - float(m["tri"])]
 
 
-## نسخة debug (المحرر / Remote debug): الفحص يبدأ لوحده مرة وحدة في الجلسة بعد 20 ثانية لعب متواصل بدون زر.
-func _ready() -> void:
-	super()
-	if OS.is_debug_build():
-		_auto_scan_when_playing()
-
-
-func _auto_scan_when_playing() -> void:
-	var ok_secs: int = 0
-	while ok_secs < 20:
-		await get_tree().create_timer(1.0, true, false, true).timeout
-		var pl: Node = get_tree().get_first_node_in_group("player")
-		var playing: bool = pl != null and not get_tree().paused and not _iso_running
-		if playing and pl.has_method("is_intro_active") and bool(pl.call("is_intro_active")):
-			playing = false
-		ok_secs = ok_secs + 1 if playing else 0
-	run_gpu_scan()
-
-
 ## يبدأ فحص الـGPU الشامل (حوالي 3-6 دقائق حسب المشهد). النتيجة تنكتب في السجل وتنحفظ كملف.
 func run_gpu_scan() -> void:
-	if _iso_running:
+	if _iso_running or _recording:
 		return
 	_iso_running = true
 	_iso_lines.clear()
@@ -206,8 +188,8 @@ func run_gpu_scan() -> void:
 	var settings_node: Node = get_parent().get_node_or_null("SettingsScreen")
 	if settings_node != null:
 		_protect[settings_node] = true
-	for i in range(3, 0, -1):
-		label.text = "فحص الـGPU يبدأ بعد %d ... لا تحرّك الكاميرا (لا تقفل اللعبة)" % i
+	for i in range(GPU_COUNTDOWN, 0, -1):
+		label.text = "اختبار GPU يبدأ بعد %d ثانية ... قِف في المكان اللي تبغى تقيسه ولا تحرّك الكاميرا" % i
 		await get_tree().create_timer(1.0, true, false, true).timeout
 
 	var tests: Array = _gpu_all_tests()
@@ -318,9 +300,10 @@ func run_gpu_scan() -> void:
 	# ---- رجوع كل شيء + حفظ + كتابة في السجل
 	GS.set_value("dynamic_res", dyn_old)
 	Engine.max_fps = fps_old
-	DisplayServer.window_set_vsync_mode(vsync_old)
+	if DisplayServer.window_get_vsync_mode() != vsync_old:   # same mode again = swap chain rebuilt for nothing
+		DisplayServer.window_set_vsync_mode(vsync_old)
 	GS.apply_graphics(get_tree())
-	RenderingServer.viewport_set_measure_render_time(vp, _recording)
+	RenderingServer.viewport_set_measure_render_time(vp, false)
 	label.text = "انتهى الفحص. جاري الحفظ ..."
 	var save_msg: String = _auto_save()
 	_write_gpu_log(out)

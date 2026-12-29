@@ -157,12 +157,12 @@ func _menu_bg_texture() -> Texture2D:
 		return _bg_tex
 	const P := "res://ui/icons/menu_bg.jpg"
 	if ResourceLoader.exists(P):
-		_bg_tex = load(P) as Texture2D
+		_bg_tex = ResourceTrace.load_res(P) as Texture2D
 	if _bg_tex == null:
 		var img := Image.load_from_file(P)   # not imported yet: read the file directly
 		if img != null and not img.is_empty():
 			img.generate_mipmaps()
-			_bg_tex = ImageTexture.create_from_image(img)
+			_bg_tex = SafeTex.from_image(img)
 	return _bg_tex
 
 
@@ -199,7 +199,7 @@ func _menu_blur_texture() -> Texture2D:
 	var th: int = maxi(int(round(float(h) * float(tw) / float(w))), 1)
 	img.resize(tw, th, Image.INTERPOLATE_BILINEAR)
 	img.resize(tw * 2, th * 2, Image.INTERPOLATE_CUBIC)   # smooth gradients when the GPU stretches it to the screen
-	_blur_tex = ImageTexture.create_from_image(img)
+	_blur_tex = SafeTex.from_image(img)
 	_blur_failed = false
 	_bg_tex = null   # the full-size photo is not needed any more
 	return _blur_tex

@@ -1,9 +1,9 @@
 extends Node
+const TreeFind = preload("res://world/TreeFind.gd")
 ## Sound under a roof: when the player has something solid over his head (WeatherController's "covered" test: a roof, a tower, a car cabin ...)
 ## the SFX bus gets a gentle low-pass (dull) and a small-room reverb (the shots and steps echo off the walls). It fades in / out smoothly
 ## and the effects are switched off completely in the open (no cost). Silent in the FPS map and in the forest (open air).
 
-const FpsMode = preload("res://world/maps/FpsMode.gd")
 const OPEN_CUTOFF: float = 20500.0
 const COVERED_CUTOFF: float = 5500.0
 const WET_MAX: float = 0.17
@@ -50,13 +50,13 @@ func _process(delta: float) -> void:
 	if _scan_t <= 0.0:
 		_scan_t = 1.0
 		if _wc == null or not is_instance_valid(_wc):
-			_wc = get_tree().root.find_child("WeatherController", true, false)
+			_wc = TreeFind.find(get_tree(), "WeatherController")
 		_forest_t -= 1.0
 		if _forest_t <= 0.0:
 			_forest_t = 5.0
-			_forest = get_tree().root.find_child("ForestAmbience", true, false) != null
+			_forest = TreeFind.find(get_tree(), "ForestAmbience", 20000) != null
 	var target: float = 0.0
-	if _wc != null and is_instance_valid(_wc) and not FpsMode.active:
+	if _wc != null and is_instance_valid(_wc) and not false:
 		target = clampf(float(_wc.get("_covered")), 0.0, 1.0)
 		if _forest:
 			target = 0.0

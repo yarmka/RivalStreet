@@ -101,10 +101,21 @@ func _world_state() -> Dictionary:
 
 @rpc("any_peer", "reliable")
 func _world_set(d: Dictionary) -> void:
-	if multiplayer.is_server() and not _authed.has(multiplayer.get_remote_sender_id()):
+	var sender := multiplayer.get_remote_sender_id()
+	if multiplayer.is_server() and not _authed.has(sender):
 		return
-	if multiplayer.get_remote_sender_id() != 1 and not _rl_ok("world", multiplayer.get_remote_sender_id(), 4.0, 8.0):
-		return   # a guest cannot flip the time / weather for everybody dozens of times a second
+	var from_admin_guest := false
+	if sender != 1:
+		# section 2: time / weather are changed only by the host or an admin. A guest device can not know who is an admin,
+		# so guests accept this only from the host; the host checks the admin list and then re-sends the result to everybody.
+		if not multiplayer.is_server():
+			return
+		var adm := get_tree().get_first_node_in_group("admin_state")
+		if adm == null or not bool(adm.call("is_admin", sender)):
+			return
+		if not _rl_ok("world", sender, 4.0, 8.0):
+			return   # a guest cannot flip the time / weather for everybody dozens of times a second
+		from_admin_guest = true
 	_applying = true
 	var dn := get_tree().get_first_node_in_group("day_night")
 	if dn != null and d.has("h"):
@@ -120,3 +131,5 @@ func _world_set(d: Dictionary) -> void:
 		wc.call("set_intensity", float(d["int"]))
 		wc.call("set_wind", float(d["wind"]))
 	_applying = false
+	if from_admin_guest and not multiplayer.get_peers().is_empty():
+		_world_set.rpc(_world_state())   # the host's copy goes to everybody (the guests ignore the admin's own message)

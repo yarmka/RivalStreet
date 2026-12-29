@@ -8,10 +8,6 @@ const LoadingScreenScript = preload("res://ui/LoadingScreen.gd")
 const LOGO = preload("res://ui/icons/logo.png")
 const Prefetch = preload("res://boot/Prefetch.gd")
 const WarmUp = preload("res://boot/WarmUp.gd")
-const TeamSelectScript = preload("res://ui/team_select/TeamSelect.gd")
-const FpsScoreHudScript = preload("res://ui/FpsScoreHud.gd")
-const FpsMode = preload("res://world/maps/FpsMode.gd")
-const FpsTeams = preload("res://world/maps/FpsTeams.gd")
 
 ## غيّر الرقم لو غيّرت شكل الماب وتبي المعاينة تنعاد (المعاينة تنحفظ في user:// عشان ما تنبني كل تشغيل).
 const PREVIEW_CACHE_VER := 1
@@ -48,14 +44,14 @@ var _loading_map := false
 var _touch_controls: Node
 var _fps_hud: Node   # عداد نتيجة ماب الـFPS
 var _team_select: Node   # شاشة اختيار الفريق (ماب الـFPS فقط)
-const SpectatorViewScript = preload("res://ui/SpectatorView.gd")
 var _select_again: bool = false   # رجعنا لاختيار الفريق بعد نهاية مباراة
-var _selected_map := "res://world/Map.tscn"
+var _selected_map := "res://world/maps/Rival_Terrain.tscn"
 var _map_items: Array[Dictionary] = []
 var _previews: Dictionary = {}   # path -> Texture2D
 var _cards: Dictionary = {}      # path -> MapCard
 var _player_limit := 10
 var _profile_screen: Control
+var _settings_covering: bool = false   # the full-screen settings are open over the menu
 var _target: Control
 var _page_main: Control
 var _page_mp: Control

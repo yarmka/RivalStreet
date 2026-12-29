@@ -4,7 +4,7 @@ extends RefCounted
 ## القسم 2 يضع كاميرا خلف كل مرآة، القسم 3 يعرض الصورة على السطح، القسم 4 يضيف تأثير الزجاج. هذا الملف لا يرسم شيئاً ولا يغير أي سيارة.
 ##
 ## كيف يعمل:
-##  - السيارات اللي فيها نودات مرايا (Camry / Nissan / Land Cruiser، و Challenger / Audi بعد CarDamage.prepare اللي يقص Part_Mirror*):
+##  - السيارات اللي فيها نودات مرايا (Nissan / Land Cruiser، و Challenger / Audi بعد CarDamage.prepare اللي يقص Part_Mirror*):
 ##    المقاس والمكان يُقاسان من المرآة نفسها وقت التشغيل (نفس المقاس 100%).
 ##  - السيارات اللي ما فيها نودات (BMW / Supra / M-ATV): قيم تقديرية في FALLBACK (بالمتر، قبل SIZE_MULT). عدّلها بعد ما تشوفها بالـ debug_show.
 ##
@@ -14,11 +14,12 @@ extends RefCounted
 ## كل عنصر: {"id": "L"/"R", "side": +1 (يسار +X) / -1, "center": Vector3, "size": Vector2, "normal": Vector3, "xform": Transform3D, "source": "node"/"fallback", "node": Node3D أو null}
 ## كل الإحداثيات بفضاء السيارة (car-local): الأمام +Z، اليسار +X. سطح الزجاج يواجه الخلف (-Z).
 
+const MirBank = preload("res://boot/MeshBank.gd")   # baked mesh reads
+
 const SIZE_MULT := preload("res://vehicles/cars/CarUnits.gd").SIZE_MULT
 
 ## أسماء نودات المرايا لكل سيارة
 const NODES := {
-	"camry": ["Part_MirrorL", "Part_MirrorR"],
 	"nissan": ["Part_MirrorL", "Part_MirrorR"],
 	"landcruiser": ["Part_MirrorPX", "Part_MirrorNX"],
 	"challenger": ["Part_MirrorPX", "Part_MirrorNX"],
@@ -85,7 +86,7 @@ static func _from_faces(car: Node3D, model: Node3D, side: int) -> Dictionary:
 				xf = (c as Node3D).transform * xf
 			c = c.get_parent()
 		var pts := PackedVector3Array()
-		for p in mi.mesh.get_faces():
+		for p in MirBank.faces(mi.mesh):
 			pts.append(xf * p)
 		if pts.size() >= 3:
 			faces.append(pts)
@@ -186,30 +187,19 @@ static func _refine(car: Node3D, n: Node3D, box: AABB, d: Dictionary) -> void:
 			if c is Node3D:
 				xf = (c as Node3D).transform * xf
 			c = c.get_parent()
-		for s in m.mesh.get_surface_count():
-			if m.mesh.surface_get_primitive_type(s) != Mesh.PRIMITIVE_TRIANGLES:
+		var vs: PackedVector3Array = MirBank.faces(m.mesh)   # baked; triangles in order (same triangles as the indexed read)
+		for t in range(0, vs.size() - 2, 3):
+			var a: Vector3 = xf * vs[t]
+			var b: Vector3 = xf * vs[t + 1]
+			var cc: Vector3 = xf * vs[t + 2]
+			if maxf(a.z, maxf(b.z, cc.z)) > zlim:
 				continue
-			var arr := m.mesh.surface_get_arrays(s)
-			var vs = arr[Mesh.ARRAY_VERTEX]
-			if vs == null:
+			var nr := (b - a).cross(cc - a)
+			if nr.length() < 0.000001:
 				continue
-			var idx = arr[Mesh.ARRAY_INDEX]
-			var cnt: int = (idx as PackedInt32Array).size() if idx != null else (vs as PackedVector3Array).size()
-			for t in range(0, cnt - 2, 3):
-				var ia: int = idx[t] if idx != null else t
-				var ib: int = idx[t + 1] if idx != null else t + 1
-				var ic: int = idx[t + 2] if idx != null else t + 2
-				var a: Vector3 = xf * vs[ia]
-				var b: Vector3 = xf * vs[ib]
-				var cc: Vector3 = xf * vs[ic]
-				if maxf(a.z, maxf(b.z, cc.z)) > zlim:
-					continue
-				var nr := (b - a).cross(cc - a)
-				if nr.length() < 0.000001:
-					continue
-				if absf(nr.normalized().z) < SHAPE_BACK_MIN:
-					continue
-				tris.append([a, b, cc])
+			if absf(nr.normalized().z) < SHAPE_BACK_MIN:
+				continue
+			tris.append([a, b, cc])
 	if tris.size() < 2:
 		return
 	var side: int = int(d["side"])

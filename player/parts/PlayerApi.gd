@@ -6,6 +6,10 @@ func _puppet_begin_getup(up: bool, pos: Vector3, yaw: float, dur: float) -> bool
 	return false
 
 
+func _ensure_getup_blend() -> void:
+	pass
+
+
 func _puppet_cancel_getup() -> void:
 	pass
 

@@ -9,7 +9,7 @@ func _texture_audit() -> PackedStringArray:
 		if not ResourceLoader.exists(path):
 			o.append("%s : غير موجود/غير مستورد" % path.get_file())
 			continue
-		var t: Resource = load(path)
+		var t: Resource = ResourceTrace.load_res(path)
 		if t is Texture2D:
 			var img: Image = (t as Texture2D).get_image()
 			var f: int = img.get_format() if img != null else -1
@@ -70,7 +70,10 @@ func _ar(n: Node) -> String:
 func _force_uncapped() -> void:
 	# بدون سقف FPS وبدون vsync: وإلا الإطار يثبت على السقف ويختفي الفرق
 	Engine.max_fps = 0
-	DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
+	# Android/Vulkan (Mali) has no V-Sync "Disabled": every request made the driver rebuild the swap chain and warn (191x per scan, one per
+	# test); GameSettings already asks for MAILBOX there, which does not snap the frame time. So: never on Android, and only on a real change.
+	if OS.get_name() != "Android" and DisplayServer.window_get_vsync_mode() != DisplayServer.VSYNC_DISABLED:
+		DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
 
 
 # ---- the "literal vanish": hides, stops processing and removes every collision shape under a node

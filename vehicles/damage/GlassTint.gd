@@ -10,6 +10,8 @@ const DEFAULT_TINT := Color(0.05, 0.05, 0.06)
 ## أسماء خامات زجاج الشبابيك في الموديلات (BMW: Material_699 / Supra: Window / النيسان: Glass — للهيكل والباب)
 const GLASS_MATS := ["Material_699", "Window", "Material.001", "Glass"]
 const MIN_ALPHA := 0.04
+const CACHE_MAX := 64
+static var _cache: Dictionary = {}   # [source material, alpha, tint] -> one material shared by every pane / car with the same look
 
 
 ## مسودة التعديل (داخل الكراج فقط): ما تنحفظ على الملف إلا بعد تأكيد "حفظ" عند الخروج (commit)، أو تنمسح (discard)
@@ -131,14 +133,26 @@ static func _apply_pass(model: Node, transparency: float, tint: Color, by_node_n
 				mi.set_surface_override_material(s, null)
 				count += 1
 				continue
-			var m := src.duplicate() as BaseMaterial3D
-			m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-			m.albedo_color = Color(tint.r, tint.g, tint.b, a)
-			if a < 0.5:
-				m.cull_mode = BaseMaterial3D.CULL_DISABLED
+			var m := _shared(src, a, tint)
 			mi.set_surface_override_material(s, m)
 			count += 1
 	return count
+
+
+static func _shared(src: BaseMaterial3D, a: float, tint: Color) -> BaseMaterial3D:
+	var key := [src, a, tint]
+	var m: BaseMaterial3D = _cache.get(key)
+	if m != null:
+		return m
+	if _cache.size() >= CACHE_MAX:
+		_cache.clear()   # panes already using an old material keep it alive
+	m = src.duplicate() as BaseMaterial3D
+	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	m.albedo_color = Color(tint.r, tint.g, tint.b, a)
+	if a < 0.5:
+		m.cull_mode = BaseMaterial3D.CULL_DISABLED
+	_cache[key] = m
+	return m
 
 
 static func _glassy_name(n: Node) -> bool:

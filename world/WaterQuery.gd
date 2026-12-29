@@ -2,14 +2,14 @@ extends RefCounted
 ## One place that answers "where is the water surface here?" for the swimming player (player/SwimController.gd) and, later,
 ## for the wave system. Everything that has to agree with the sea (swim float height, ledge grab, wave push) asks here.
 ##
-## The sea plane is the "Sea" node built / baked by world/MapBuilder.gd (SEA_Y = -1.5). SwimController registers it the first
+## The sea plane is the "Sea" node built at runtime by world/city2/NewCity.gd (SEA_Y = -1.5). SwimController registers it the first
 ## time it finds it (register_sea). Until then the default level below is used.
 ##
 ## Waves (section 3 of the swimming plan, done by world/SeaController.gd + world/SeaWaves.gd): set `wave_func` to a Callable(x: float, z: float) -> float that returns the height of
 ## the wave (metres, relative to the flat sea level) at that world position. surface_y() adds it, so swimmers rise and fall
 ## with exactly the waves the shader draws, as long as that function and the shader use the same wave numbers.
 
-const DEFAULT_SEA_Y: float = -1.5   # must match MapBuilder.SEA_Y
+const DEFAULT_SEA_Y: float = -1.5   # old sea level; the new city uses NewCity.WATER_Y
 const NO_WATER: float = -1.0e9      # what lake_fn returns where there is no water
 
 ## LAKE MODE (Mountain Forest map): the map sets `lake_fn` = Callable(x: float, z: float) -> float that returns the flat water level at that
@@ -75,7 +75,7 @@ static func slab_centre() -> Vector3:
 	return Vector3(c.x, sea_y, c.y)
 
 
-## Reads the sea level and the slab footprint from the sea MeshInstance3D built by MapBuilder.
+## Reads the sea level and the slab footprint from the sea MeshInstance3D built by NewCity._build_water.
 static func register_sea(sea: MeshInstance3D) -> void:
 	if sea == null:
 		return

@@ -37,6 +37,7 @@ extends Node
 ## Performance knobs (section 5 puts them in the settings screen): `enabled`, `max_effects`, `range_m`.
 
 const WaterQuery = preload("res://world/WaterQuery.gd")
+const SeaWaves = preload("res://world/SeaWaves.gd")
 const GS = preload("res://ui/GameSettings.gd")
 
 const RING_MAX: int = 24                # must match WRG_MAX in world/water_fx.gdshaderinc
@@ -50,6 +51,9 @@ const TELEPORT_SPEED: float = 90.0      # m/s: a jump faster than this is a tele
 const VEL_SMOOTH: float = 12.0          # velocity smoothing (1/s)
 const IN_DEPTH: float = 0.03            # m under the surface where a body counts as "in the water" ...
 const OUT_DEPTH: float = 0.0            # ... and above which it counts as out again (a little hysteresis)
+
+const PD_RING_MAX: int = 12             # must match pd_a[12] in world/surface_weather.gdshader (rings of wheels / feet in the rain puddles)
+const PD_RING_LIFE: float = 1.3         # seconds a puddle ring lives (the shader fades it out by then)
 
 const KIND_OBJECT: StringName = &"object"
 const KIND_PLAYER: StringName = &"player"
@@ -110,6 +114,9 @@ class Rec extends RefCounted:
 	var pud_t: float = 0.0              # seconds until the next puddle splash of this body (feet / wheels)
 	var pud_i: int = 0                  # which wheel of a car splashes next
 	var pud_snd_t: float = 0.0
+	var wheel_in: int = 0               # bit i = wheel i of a car is inside a puddle (so a wheel that ENTERS gets its own burst)
+	var wheel_t: PackedFloat32Array = PackedFloat32Array([0.0, 0.0, 0.0, 0.0])   # seconds until that wheel throws its next spray
+	var wheel_rr: int = 0               # far cars test one wheel per step (round robin)
 	var wake_t: float = 0.0             # seconds until the next bow-wave spray of a car driving through the water
 	var wake_snd_t: float = 0.0
 	var slow: float = 1.0               # section 4: speed factor from the depth in the water (smoothed)
@@ -135,6 +142,14 @@ var _sc: GDScript = null                # world/SeaController.gd, loaded on firs
 var _fx_built: bool = false
 var _spray: Array[CPUParticles3D] = []
 var _spray_i: int = 0
+var _wspray_s: Array[CPUParticles3D] = []   # wheel spray in puddles: small bursts ...
+var _wspray_b: Array[CPUParticles3D] = []   # ... and big ones (fast car / a wheel that just entered)
+var _wspray_si: int = 0
+var _wspray_bi: int = 0
+var _pd_rings: Array = []               # puddle rings: Vector4(x, z, start time, power)
+var _pd_a: PackedVector4Array = PackedVector4Array()
+var _pd_last: int = 0
+var _wc: Node = null                    # the WeatherController (found in the wetness poll)
 var _snd: Array[AudioStreamPlayer3D] = []
 var _snd_i: int = 0
 
@@ -143,7 +158,7 @@ var _snd_i: int = 0
 static func ensure(host: Node) -> Node:
 	if instance != null and is_instance_valid(instance):
 		return instance
-	var fx: Node = load("res://world/WaterEffects.gd").new()
+	var fx: Node = ResourceTrace.load_res("res://world/WaterEffects.gd").new()
 	fx.name = "WaterEffects"
 	host.add_child(fx)
 	return fx
@@ -169,6 +184,7 @@ func _init() -> void:
 	_c.resize(SLOTS_HARD_MAX)
 	_ra.resize(RING_MAX)
 	_rb.resize(RING_MAX)
+	_pd_a.resize(PD_RING_MAX)
 
 
 func _enter_tree() -> void:
@@ -189,6 +205,12 @@ func _ready() -> void:
 	entered_water.connect(_on_entered)
 	exited_water.connect(_on_exited)
 	set_process(true)
+	_prebuild_splash.call_deferred()   # build at load, not on the first splash
+
+
+func _prebuild_splash() -> void:
+	if not _fx_built and is_inside_tree():
+		_build_splash_fx()
 
 
 ## Gives the shader material of a water surface (lake, river, sea) that wants the effect arrays.
@@ -330,6 +352,9 @@ func _scan() -> void:
 func _process(delta: float) -> void:
 	var cap: int = effect_cap()
 	if cap <= 0:
+		if not _pd_rings.is_empty():
+			_pd_rings.clear()
+			_pd_push()
 		if _last_count > 0 or _last_rings > 0:
 			_last_count = 0
 			_last_rings = 0
@@ -343,8 +368,9 @@ func _process(delta: float) -> void:
 	if _wet_poll <= 0.0:
 		_wet_poll = 0.5
 		var wc: Node = get_tree().get_first_node_in_group("weather_controller")
+		_wc = wc
 		_wet_k = float(wc.call("wetness")) if wc != null and wc.has_method("wetness") else 0.0
-		_pud_fx = int(load("res://ui/GameSettings.gd").call("get_value", "sky_fx"))
+		_pud_fx = int(ResourceTrace.load_res("res://ui/GameSettings.gd").call("get_value", "sky_fx"))
 	_scan_t -= delta
 	if _scan_t <= 0.0:
 		_scan_t = SCAN_EVERY
@@ -384,12 +410,33 @@ func _process(delta: float) -> void:
 			_trail_ring(r, delta)
 	for key in dead:
 		_recs.erase(key)
+	_pd_push()
 	# the closest `cap` bodies (big and important ones count as a bit closer)
 	var picked: Array = _cand
 	if picked.size() > cap:
-		picked.sort_custom(func(x: Rec, y: Rec) -> bool:
-			return _score(x) < _score(y))
-		picked.resize(cap)
+		# PERF: partial selection of the `cap` best (lowest score) bodies: no full sort and no new lambda per frame (cap <= 16)
+		var best: Array = []
+		var best_s: PackedFloat32Array = PackedFloat32Array()
+		for r2 in picked:
+			var sc: float = _score(r2 as Rec)
+			if best.size() == cap and sc >= best_s[cap - 1]:
+				continue
+			var k: int = best.size() if best.size() < cap else cap - 1
+			while k > 0 and best_s[k - 1] > sc:
+				if k < best.size():
+					best[k] = best[k - 1]
+					best_s[k] = best_s[k - 1]
+				else:
+					best.append(best[k - 1])
+					best_s.append(best_s[k - 1])
+				k -= 1
+			if k < best.size():
+				best[k] = r2
+				best_s[k] = sc
+			else:
+				best.append(r2)
+				best_s.append(sc)
+		picked = best
 	var n_fx: int = picked.size()   # (the picked list is only what the shader gets: the slowdown above covers every body)
 	var n_r: int = _pack_rings()
 	if n_fx == 0 and _last_count == 0 and n_r == 0 and _last_rings == 0:
@@ -585,7 +632,7 @@ func _pack_rings() -> int:
 
 func _sea_ctl() -> Variant:
 	if _sc == null:
-		_sc = load("res://world/SeaController.gd")
+		_sc = ResourceTrace.load_res("res://world/SeaController.gd")
 	var inst: Variant = _sc.get("instance")
 	return inst if (inst != null and is_instance_valid(inst)) else null
 
@@ -593,7 +640,7 @@ func _sea_ctl() -> Variant:
 func _build_splash_fx() -> void:
 	_fx_built = true
 	if _sc == null:
-		_sc = load("res://world/SeaController.gd")
+		_sc = ResourceTrace.load_res("res://world/SeaController.gd")
 	var bus: StringName = _sc.call("_bus_name")
 	var stream: AudioStreamWAV = _sc.call("_make_splash_sound")
 	for i in range(4):
@@ -761,14 +808,29 @@ func _physics_process(delta: float) -> void:
 		var r: Rec = _recs[key]
 		if (r.kind == KIND_CAR or r.kind == KIND_TRAFFIC) and r.in_water and r.immersion > 0.10:
 			_wake_spray(r, delta)
-		if r.kind != KIND_OBJECT or not r.in_water or not (r.body is RigidBody3D):
+		if not r.in_water or not (r.body is RigidBody3D) or r.kind == KIND_HELI:
 			continue
 		var rb: RigidBody3D = r.body as RigidBody3D
-		if rb.freeze:
+		if rb.freeze or rb.is_in_group("boats"):
 			continue
-		var f: float = exp(-_drag_of(r) * delta)
-		rb.linear_velocity *= f
-		rb.angular_velocity *= f
+		var car := r.kind == KIND_CAR or r.kind == KIND_TRAFFIC
+		var imm := clampf(r.immersion, 0.0, 1.0)
+		var g := 9.81 * rb.gravity_scale
+		var sea := WaterQuery.wave_func.is_valid()
+		# loose things float; cars only get lighter (they can still drive out). The slope of the wave carries both.
+		var lift := g * imm * (0.45 if car else 1.6)
+		var push := Vector3.ZERO
+		if sea:
+			var s := SeaWaves.slope(r.pos.x, r.pos.z)
+			push = Vector3(-s.x, 0.0, -s.y) * g * imm * (0.5 if car else 1.0)
+		if not car:
+			push.y = -rb.linear_velocity.y * 3.0 * imm   # settles instead of bouncing
+		rb.sleeping = false
+		rb.apply_central_force((Vector3.UP * lift + push) * rb.mass)
+		if not car:
+			var f: float = exp(-_drag_of(r) * delta)
+			rb.linear_velocity *= f
+			rb.angular_velocity *= f
 
 
 ## A car (or traffic car) driving through the water throws a bow wave of spray in front of it, and the water splashes / rushes (quietly, every half second).
@@ -780,7 +842,7 @@ func _wake_spray(r: Rec, delta: float) -> void:
 	r.wake_t -= delta
 	if r.wake_t > 0.0:
 		return
-	if int(load("res://ui/GameSettings.gd").call("get_value", "sky_fx")) < 1:
+	if int(ResourceTrace.load_res("res://ui/GameSettings.gd").call("get_value", "sky_fx")) < 1:
 		r.wake_t = 1.0
 		return
 	r.wake_t = 0.10
@@ -796,43 +858,187 @@ func _wake_spray(r: Rec, delta: float) -> void:
 
 
 ## Rain puddles: walking / running / driving through a puddle (world/PuddleQuery.gd = the same puddles the ground shader draws) throws up spray, the harder
-## (faster) the more, and plays a splash. A car splashes at its wheels (one wheel every 70 ms), people at their feet. Off when the graphics setting
-## "sky_fx" is low, and when it is not wet.
+## (faster) the more, plays a splash and makes rings on the water (the ground shader draws them). Off when the graphics setting "sky_fx" is low, and when it is not wet.
+## A car does it per wheel (see _puddle_car); people at their feet.
 func _puddle_step(r: Rec, delta: float) -> void:
 	var spd: float = Vector2(r.vel.x, r.vel.z).length()
-	var is_car: bool = r.kind == KIND_CAR or r.kind == KIND_TRAFFIC
-	if spd < (2.0 if is_car else 1.3):
+	if r.kind == KIND_CAR or r.kind == KIND_TRAFFIC:
+		_puddle_car(r, delta, spd)
+		return
+	if spd < 1.3:
 		return
 	r.pud_t -= delta
 	if r.pud_t > 0.0:
 		return
-	r.pud_t = 0.07 if is_car else 0.30
+	r.pud_t = 0.30
 	var pos: Vector3 = r.pos
-	var power: float
-	var size: float
-	if is_car:
-		var prof: Variant = r.node.get("_prof") if r.node != null else null
-		var ht: float = 0.85
-		var wb: float = 2.9
-		if prof is Dictionary:
-			ht = float((prof as Dictionary).get("half_track", ht))
-			wb = float((prof as Dictionary).get("wheelbase", wb))
-		var bas: Basis = r.body.global_transform.basis
-		var sx: float = 1.0 if (r.pud_i % 2) == 0 else -1.0
-		var sz: float = 1.0 if (r.pud_i / 2) % 2 == 0 else -1.0
-		r.pud_i += 1
-		pos = r.pos + bas.x * ht * sx + bas.z * wb * 0.5 * sz
-		pos.y = r.pos.y + r.bottom
-		power = clampf(spd / 17.0, 0.12, 1.3)
-		size = 0.45
-	else:
-		power = clampf(spd / 8.0, 0.10, 0.85)   # a walk barely splashes, a sprint throws water up
-		size = 0.22
-	var amt: float = PuddleQuery.amount(pos.x, pos.z, _wet_k)
+	var power: float = clampf(spd / 8.0, 0.10, 0.85)   # a walk barely splashes, a sprint throws water up
+	var amt: float = PuddleQuery.amount(pos.x, pos.z, _wet_k, pos.y)
 	if amt < 0.35:
 		return
 	r.pud_snd_t -= r.pud_t
 	var snd: bool = r.pud_snd_t <= 0.0
 	if snd:
-		r.pud_snd_t = 0.40 if is_car else 0.0
-	_splash(pos, power * amt, size, KIND_OBJECT, snd)
+		r.pud_snd_t = 0.0
+	_splash(pos, power * amt, 0.22, KIND_OBJECT, snd)
+	_pd_ring(pos, clampf(power * 0.8, 0.15, 0.7))
+
+
+## A car in the rain: EVERY wheel that is inside a puddle throws water out to its own side, the amount follows the speed. A wheel that just entered the puddle
+## gives one big burst + a ring; while it stays in, it sprays regularly and leaves rings. The player's car tests all 4 wheels every 60 ms; traffic cars and
+## far cars test one wheel per step (cheap: the puddle formula is noise maths).
+func _puddle_car(r: Rec, delta: float, spd: float) -> void:
+	if spd < 2.0:
+		r.wheel_in = 0
+		return
+	r.pud_t -= delta
+	if r.pud_t > 0.0:
+		return
+	var full: bool = r.kind == KIND_CAR and r.dist < 60.0
+	var tick: float = 0.06 if full else 0.10
+	r.pud_t = tick
+	r.pud_snd_t -= tick
+	var ht: float = 0.85
+	var wb: float = 2.9
+	var prof: Variant = r.node.get("_prof") if r.node != null else null
+	if prof is Dictionary:
+		ht = float((prof as Dictionary).get("half_track", ht))
+		wb = float((prof as Dictionary).get("wheelbase", wb))
+	var bas: Basis = r.body.global_transform.basis
+	var fwd := Vector3(r.vel.x, 0.0, r.vel.z) / spd
+	var base_pw: float = clampf(spd / 17.0, 0.12, 1.3)
+	var first: int = 0
+	var count: int = 4
+	if not full:
+		first = r.wheel_rr
+		count = 1
+		r.wheel_rr = (r.wheel_rr + 1) % 4
+	var dt_w: float = tick if full else tick * 4.0   # time since this wheel was looked at
+	for k in range(count):
+		var i: int = first + k
+		var sx: float = 1.0 if (i % 2) == 0 else -1.0
+		var sz: float = 1.0 if (i / 2) % 2 == 0 else -1.0
+		var pos: Vector3 = r.pos + bas.x * ht * sx + bas.z * wb * 0.5 * sz
+		pos.y = r.pos.y + r.bottom
+		var bit: int = 1 << i
+		var amt: float = PuddleQuery.amount(pos.x, pos.z, _wet_k, pos.y)
+		if amt < 0.35:
+			r.wheel_in &= ~bit
+			continue
+		var was_in: bool = (r.wheel_in & bit) != 0
+		r.wheel_in |= bit
+		var gap: float = clampf(0.30 - spd * 0.006, 0.12, 0.30)   # faster = more often
+		r.wheel_t[i] -= dt_w
+		var out: Vector3 = bas.x * sx
+		if not was_in:
+			_wheel_spray(pos, out, fwd, base_pw * amt * 1.3, true)
+			_pd_ring(pos, clampf(0.25 + base_pw * 0.7, 0.25, 0.95))
+			r.wheel_t[i] = gap
+			if r.pud_snd_t <= 0.0:
+				r.pud_snd_t = 0.25
+				_splash_sound(pos, base_pw * amt, 0.45)
+		elif r.wheel_t[i] <= 0.0:
+			r.wheel_t[i] = gap
+			_wheel_spray(pos, out, fwd, base_pw * amt * 0.8, false)
+			if (int(_clock * 10.0) + i) % 2 == 0:   # every other spray also leaves a ring behind
+				_pd_ring(pos, clampf(0.15 + base_pw * 0.45, 0.15, 0.6))
+
+
+## One ring on the puddle surface (drawn by world/surface_weather.gdshader). The oldest ring goes when all slots are used.
+func _pd_ring(pos: Vector3, power: float) -> void:
+	if _pud_fx < 1:
+		return
+	while _pd_rings.size() >= PD_RING_MAX:
+		_pd_rings.remove_at(0)
+	_pd_rings.append(Vector4(pos.x, pos.z, _clock, power))
+
+
+## Sends the living rings to the ground material (nothing is sent while there are none).
+func _pd_push() -> void:
+	var n: int = 0
+	var i: int = 0
+	while i < _pd_rings.size():
+		var rg: Vector4 = _pd_rings[i]
+		var age: float = _clock - rg.z
+		if age > PD_RING_LIFE:
+			_pd_rings.remove_at(i)
+			continue
+		_pd_a[n] = Vector4(rg.x, rg.y, age, rg.w)
+		n += 1
+		i += 1
+	if n == 0 and _pd_last == 0:
+		return
+	_pd_last = n
+	if _wc != null and is_instance_valid(_wc) and _wc.has_method("set_puddle_rings"):
+		_wc.call("set_puddle_rings", _pd_a, n)
+
+
+## Splash sound only (the same sound as _splash, without particles).
+func _splash_sound(pos: Vector3, power: float, size: float) -> void:
+	if not _fx_built:
+		_build_splash_fx()
+	var sp: AudioStreamPlayer3D = _snd[_snd_i]
+	_snd_i = (_snd_i + 1) % _snd.size()
+	sp.global_position = pos
+	sp.volume_db = linear_to_db(clampf(power, 0.1, 1.5)) - 9.0
+	sp.pitch_scale = clampf(randf_range(0.85, 1.2) / (0.8 + 0.25 * size), 0.5, 1.6)
+	sp.play()
+
+
+## Water thrown out by ONE wheel: up, to the side of the car and a little backwards. `power` follows the speed. Two pools (small / big) with a fixed particle
+## count each, so nothing is re-allocated while driving.
+func _wheel_spray(pos: Vector3, out: Vector3, fwd: Vector3, power: float, burst: bool) -> void:
+	if _pud_fx < 1:
+		return
+	if _wspray_s.is_empty():
+		_build_wheel_fx()
+	var pw: float = clampf(power, 0.08, 1.4)
+	var p: CPUParticles3D
+	if burst or pw > 0.55:
+		p = _wspray_b[_wspray_bi]
+		_wspray_bi = (_wspray_bi + 1) % _wspray_b.size()
+	else:
+		p = _wspray_s[_wspray_si]
+		_wspray_si = (_wspray_si + 1) % _wspray_s.size()
+	p.global_position = pos
+	p.direction = (out * 0.95 + Vector3.UP * 0.85 - fwd * 0.30).normalized()
+	p.initial_velocity_min = 1.0 + 2.2 * pw
+	p.initial_velocity_max = 1.8 + 3.8 * pw
+	p.scale_amount_min = 0.35 + 0.35 * pw
+	p.scale_amount_max = 0.70 + 0.70 * pw
+	p.restart()
+	p.emitting = true
+
+
+func _build_wheel_fx() -> void:
+	if _sc == null:
+		_sc = ResourceTrace.load_res("res://world/SeaController.gd")
+	var mat: StandardMaterial3D = _sc.call("_puff_material", true)
+	var ramp := Gradient.new()
+	ramp.offsets = PackedFloat32Array([0.0, 0.2, 1.0])
+	ramp.colors = PackedColorArray([Color(0.85, 0.95, 1, 0.0), Color(0.85, 0.95, 1, 0.50), Color(0.85, 0.95, 1, 0.0)])
+	var strong: bool = _pud_fx >= 2   # weak graphics preset: fewer particles
+	for big in [false, true]:
+		for _n in range(8):
+			var p := CPUParticles3D.new()
+			p.one_shot = true
+			p.emitting = false
+			p.amount = (12 if strong else 7) if big else (6 if strong else 4)
+			p.lifetime = 0.6
+			p.explosiveness = 0.9
+			p.local_coords = false
+			p.spread = 28.0
+			p.gravity = Vector3(0.0, -11.0, 0.0)
+			p.emission_shape = CPUParticles3D.EMISSION_SHAPE_SPHERE
+			p.emission_sphere_radius = 0.12
+			p.color_ramp = ramp
+			var q := QuadMesh.new()
+			q.size = Vector2(0.30, 0.30)
+			p.mesh = q
+			p.material_override = mat
+			p.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			add_child(p)
+			if big:
+				_wspray_b.append(p)
+			else:
+				_wspray_s.append(p)

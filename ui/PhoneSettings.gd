@@ -6,6 +6,7 @@ extends RefCounted
 const PATH := "user://phone_settings.cfg"
 const WALL_PATH := "user://phone_wallpaper.png"
 const MAX_WALL_SIDE := 1600
+const WALL_COUNT := 6   # = PhoneIcons.WALLS.size()
 
 const DEFAULTS := {
 	"custom_wall": false,    # a wallpaper picked from the device gallery is in use
@@ -18,12 +19,13 @@ const DEFAULTS := {
 	"touch_sound": true,
 	"haptics": true,
 	"accent": 0,             # index in ACCENTS
+	"wall_img": -1,          # index in PhoneIcons.WALLS; -1 = not chosen yet (picked randomly once)
 }
 const ACCENTS: Array[Color] = [
-	Color(0.26, 0.60, 0.98), Color(0.30, 0.80, 0.45), Color(0.96, 0.45, 0.65),
-	Color(0.98, 0.70, 0.22), Color(0.62, 0.45, 0.98), Color(0.95, 0.32, 0.30),
+	Color(0.2314, 0.5098, 0.9647), Color(0.1333, 0.6275, 0.4196), Color(0.0549, 0.6471, 0.7176),
+	Color(0.8510, 0.6039, 0.1686), Color(0.4863, 0.4235, 0.9412), Color(0.8627, 0.2902, 0.2902),
 ]
-const ACCENT_NAMES: Array[String] = ["أزرق", "أخضر", "وردي", "ذهبي", "بنفسجي", "أحمر"]
+const ACCENT_NAMES: Array[String] = ["أزرق", "أخضر", "سماوي", "ذهبي", "بنفسجي", "أحمر"]
 
 static var _data: Dictionary = {}
 static var _loaded := false
@@ -40,6 +42,9 @@ static func _load() -> void:
 		for k in DEFAULTS:
 			if cf.has_section_key("phone", k):
 				_data[k] = cf.get_value("phone", k)
+	if int(_data["wall_img"]) < 0:   # first run only: random wallpaper, saved for good
+		_data["wall_img"] = randi() % WALL_COUNT
+		_save()
 
 
 static func get_value(key: String) -> Variant:
@@ -71,14 +76,14 @@ static func _notify(tree: SceneTree) -> void:
 		t.call_group("phone_system", "apply_phone_settings")
 
 
-## The wallpaper the phone shows: the picked image if there is one, else the built-in gradient.
+## The wallpaper the phone shows: the picked image if there is one, else the built-in gradient `wall`.
 static func wallpaper(default_tex: Texture2D) -> Texture2D:
 	_load()
 	if bool(_data["custom_wall"]):
 		if _wall_tex == null:
 			var img := Image.load_from_file(WALL_PATH)
 			if img != null and not img.is_empty():
-				_wall_tex = ImageTexture.create_from_image(img)
+				_wall_tex = SafeTex.from_image(img)
 			else:
 				_data["custom_wall"] = false
 		if _wall_tex != null:
@@ -110,7 +115,7 @@ static func import_wallpaper(path: String) -> bool:
 	if img.save_png(WALL_PATH) != OK:
 		return false
 	_load()
-	_wall_tex = ImageTexture.create_from_image(img)
+	_wall_tex = SafeTex.from_image(img)
 	_data["custom_wall"] = true
 	_save()
 	_notify(null)
@@ -129,8 +134,9 @@ static func reset_wallpaper() -> void:
 
 static func reset_all() -> void:
 	_load()
-	var keep: bool = false
+	var keep: int = int(_data["wall_img"])
 	_data = DEFAULTS.duplicate()
+	_data["wall_img"] = keep
 	_wall_tex = null
 	if FileAccess.file_exists(WALL_PATH):
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(WALL_PATH))

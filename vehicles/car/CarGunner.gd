@@ -15,6 +15,8 @@ func _gunner_free(p: CharacterPlayer) -> bool:
 
 
 func _gunner_enter(p: CharacterPlayer) -> void:
+	if p.is_dead() or p.is_down():
+		return
 	gunner_local = true
 	_gunner_reset = true
 	_set_prompt(false)

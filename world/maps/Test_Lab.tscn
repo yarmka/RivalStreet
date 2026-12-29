@@ -1,0 +1,11 @@
+[gd_scene load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://world/maps/test_lab/TestLab.gd" id="1_tl"]
+
+[node name="Map" type="Node3D"]
+script = ExtResource("1_tl")
+metadata/preview_position = Vector3(0, 38, 62)
+metadata/preview_target = Vector3(0, 0, 0)
+metadata/world_limit = 75.0
+
+[node name="Buildings" type="Node3D" parent="."]

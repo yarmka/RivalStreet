@@ -123,11 +123,74 @@ func _build_sender_ok() -> bool:
 	return not multiplayer.is_server() or _authed.has(multiplayer.get_remote_sender_id())
 
 
+## The bid of a piece is "<owner peer>_<counter>": the owner is known on every device, and the relay keeps the sender id.
+func _build_owner_of(bid: String) -> int:
+	return int(bid.get_slice("_", 0))
+
+
+func _build_count_of(owner: int) -> int:
+	var n := 0
+	for k in _build_db:
+		if _build_owner_of(String(k)) == owner:
+			n += 1
+	return n
+
+
+## Who may demolish a piece: its owner, the host (authority), or anybody when the owner already left the room.
+func _build_may_edit(bid: String, sender: int) -> bool:
+	if sender == 1:
+		return true
+	var owner := _build_owner_of(bid)
+	return owner == sender or (owner != 1 and not _names.has(owner))
+
+
+## A hit on a piece must come from a shooter who is not on the other side of the map.
+func _build_near(bid: String, sender: int) -> bool:
+	var av = _avatars.get(sender)
+	var p = _build_db.get(bid, {}).get("p", null)
+	if av == null or not is_instance_valid(av) or not (p is Vector3):
+		return true   # (his body is not drawn yet here: nothing to compare with)
+	return (av as Node3D).global_position.distance_to(p) <= HIT_MAX_DIST
+
+
+## The most hp one message may take from a piece (one capped hit x the material's multiplier).
+func _build_hit_cap(bid: String) -> float:
+	var mul := 4.0
+	var n: Node = _build_nodes.get(bid)
+	if n != null and is_instance_valid(n) and n.has_method("net_set_hp"):
+		mul = maxf(float(n.get("bullet_mul")), float(n.get("blast_mul")))
+	return BUILD_HIT_CAP * maxf(mul, 1.0) * 1.05
+
+
 @rpc("any_peer", "call_remote", "reliable", 9)
 func _b_place(bid: String, rec: Dictionary) -> void:
-	if not _build_sender_ok() or not _rl_ok("bplace", multiplayer.get_remote_sender_id(), 10.0, 20.0):
+	var sender := multiplayer.get_remote_sender_id()
+	if not _build_sender_ok() or not _rl_ok("bplace", sender, 10.0, 20.0):
 		return
+	if sender != 1:
+		if _build_owner_of(bid) != sender:
+			return   # a piece id must carry the builder's own peer number
+		if _build_count_of(sender) >= BUILD_MAX_PER_PEER:
+			return   # one guest can not fill the shared limit and block everybody else
 	_build_receive(bid, rec)
+
+
+## Host: the built world goes to a late joiner in batches (a 1500-piece message on the reliable channel stalled every other event behind it).
+func _send_build_snapshot(id: int) -> void:
+	var keys: Array = _build_db.keys()
+	var i := 0
+	while i < keys.size():
+		if multiplayer.multiplayer_peer == null or not _authed.has(id):
+			return
+		var part := {}
+		for k in keys.slice(i, i + BUILD_SNAP_BATCH):
+			if _build_db.has(k):   # (a piece that was demolished meanwhile is skipped)
+				part[k] = _build_db[k]
+		if not part.is_empty():
+			_b_snapshot.rpc_id(id, part)
+		i += BUILD_SNAP_BATCH
+		if i < keys.size():
+			await get_tree().create_timer(BUILD_SNAP_GAP).timeout
 
 
 ## الخادم يرسل كل ما بُني قبل دخولك.
@@ -148,7 +211,11 @@ func _build_receive(bid: String, rec: Dictionary) -> void:
 	var pos = rec.get("p", null)
 	if not BuildPieces.is_valid(cat, mat) or not (pos is Vector3) or not (pos as Vector3).is_finite() or not is_finite(float(rec.get("r", 0.0))):
 		return
-	_build_db[bid] = {"c": cat, "m": mat, "p": pos, "r": float(rec.get("r", 0.0)), "h": float(rec.get("h", 0.0)), "$": int(rec.get("$", 0))}
+	var pv: Vector3 = pos
+	if absf(pv.x) > MAX_COORD or absf(pv.z) > MAX_COORD or absf(pv.y) > 1000.0:
+		return   # a position outside the world is garbage / cheating
+	var price := clampi(int(rec.get("$", 0)), 0, BuildPieces.price(cat, mat))   # the demolish refund comes from this number: never more than the real price
+	_build_db[bid] = {"c": cat, "m": mat, "p": pos, "r": float(rec.get("r", 0.0)), "h": float(rec.get("h", 0.0)), "$": price}
 	_pending_build[bid] = true
 	_flush_pending_net(0.0)
 
@@ -174,8 +241,14 @@ func _build_spawn_now(bid: String) -> void:
 
 @rpc("any_peer", "call_remote", "reliable", 9)
 func _b_hp(bid: String, hp: float) -> void:
-	if not _build_sender_ok() or not is_finite(hp) or not _rl_ok("bhp", multiplayer.get_remote_sender_id(), 60.0, 120.0):
+	var sender := multiplayer.get_remote_sender_id()
+	if not _build_sender_ok() or not is_finite(hp) or not _rl_ok("bhp", sender, 60.0, 120.0):
 		return
+	if sender != 1:
+		if not _build_db.has(bid) or not _build_near(bid, sender):
+			return
+		# a message can not take more hp than one real hit could: hp = 0 does NOT demolish a steel tower in one message
+		hp = maxf(hp, float(_build_db[bid].get("h", 0.0)) - _build_hit_cap(bid))
 	if _build_db.has(bid):
 		if hp <= 0.0:
 			_build_db.erase(bid)
@@ -193,7 +266,12 @@ func _b_hp(bid: String, hp: float) -> void:
 
 @rpc("any_peer", "call_remote", "reliable", 9)
 func _b_remove(bid: String) -> void:
-	if not _build_sender_ok() or not _rl_ok("bremove", multiplayer.get_remote_sender_id(), 15.0, 30.0):
+	var sender := multiplayer.get_remote_sender_id()
+	if not _build_sender_ok() or not _rl_ok("bremove", sender, 15.0, 30.0):
+		return
+	if not _build_may_edit(bid, sender):
+		if multiplayer.is_server() and _build_db.has(bid):
+			_b_snapshot.rpc_id(sender, {bid: _build_db[bid]})   # his own demolish is undone: the piece comes back for him
 		return
 	_build_db.erase(bid)
 	_pending_build.erase(bid)
@@ -207,11 +285,15 @@ func _b_remove(bid: String) -> void:
 
 @rpc("any_peer", "call_remote", "reliable", 9)
 func _b_mat(bid: String, mat: String, price: int) -> void:
-	if not _build_sender_ok() or not _rl_ok("bmat", multiplayer.get_remote_sender_id(), 10.0, 20.0):
+	var sender := multiplayer.get_remote_sender_id()
+	if not _build_sender_ok() or not _rl_ok("bmat", sender, 10.0, 20.0):
 		return
 	var rec: Dictionary = _build_db.get(bid, {})
 	if rec.is_empty() or not BuildPieces.is_valid(String(rec["c"]), mat):
 		return
+	if sender != 1 and BuildPieces.next_material(String(rec["m"])) != mat:
+		return   # only the next step of the upgrade chain (no downgrade that resets the health)
+	price = BuildPieces.price(String(rec["c"]), mat)   # (the price in the message is not trusted: the refund is paid from it)
 	rec["m"] = mat
 	rec["$"] = price
 	var n: Node = _build_nodes.get(bid)

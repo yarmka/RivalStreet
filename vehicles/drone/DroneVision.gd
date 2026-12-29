@@ -43,7 +43,7 @@ var _applied: Dictionary = {}    # MeshInstance3D instance id -> {"mi": MeshInst
 func _ready() -> void:
 	name = "DroneVision"
 	layer = 7   # over the 3D picture, under the letterbox / jam layer (8), the HUD (9) and the touch buttons (10)
-	var sh := load(SHADER) as Shader
+	var sh := ResourceTrace.load_res(SHADER) as Shader
 	_rect = ColorRect.new()
 	_rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE

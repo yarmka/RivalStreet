@@ -11,11 +11,10 @@ func _lock_game(lock: bool) -> void:
 			return
 		_game_locked = true
 		_prev_blocked = tc != null and bool(tc.get("input_blocked"))
-		_prev_locked = pl != null and bool(pl.get("controls_locked"))
 		if tc != null and tc.has_method("set_input_blocked"):
 			tc.call("set_input_blocked", true)
 		if pl != null:
-			pl.set("controls_locked", true)
+			pl.call("set_lock", &"settings", true)
 	else:
 		if not _game_locked:
 			return
@@ -23,7 +22,7 @@ func _lock_game(lock: bool) -> void:
 		if tc != null and tc.has_method("set_input_blocked"):
 			tc.call("set_input_blocked", _prev_blocked)
 		if pl != null:
-			pl.set("controls_locked", _prev_locked)
+			pl.call("set_lock", &"settings", false)
 
 
 func _input(event: InputEvent) -> void:
@@ -146,7 +145,7 @@ func _press_button(b: BaseButton) -> void:
 # ------------------------------------------------------------------ saving / applying
 func _changed(key: String) -> void:
 	var graphics_keys: Array[String] = ["render_scale", "upscaler", "msaa", "fxaa", "shadow_quality", "shadow_distance", "anisotropy",
-		"mesh_detail", "view_distance", "foliage", "glow", "glow_strength", "fog", "debanding", "vignette", "cinematic", "dynamic_res"]
+		"mesh_detail", "view_distance", "foliage", "fog", "debanding", "vignette", "cinematic", "dynamic_res"]
 	if graphics_keys.has(key):
 		GS.set_value("preset", GS.detect_preset())
 		_update_preset_buttons()
@@ -160,6 +159,8 @@ func _flush_save() -> void:
 	if _dirty_time >= 0.0:
 		_dirty_time = -1.0
 		GS.save_settings()
+		if _open:
+			_show_toast("تم حفظ الإعدادات تلقائياً")
 
 
 func _refresh_all() -> void:

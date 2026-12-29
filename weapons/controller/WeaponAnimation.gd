@@ -165,8 +165,22 @@ func _update_overlay(delta: float, show: bool) -> void:
 			_swap_idle(want)
 	else:
 		_idle_file = "Rifle_Idle"
+	var crouch := bool(player.get("_is_crouched"))
+	var crouch_changed := crouch != _prev_crouch
+	_prev_crouch = crouch
+	# kneel down / stand up: the whole body plays the transition clip, only while standing still
+	if crouch_changed:
+		var file := "Rifle_Stand_To_Kneel" if crouch else "Rifle_Kneel_To_Stand"
+		if ok and not inp and sp < 0.4 and not _aiming and _rifle.has(file):
+			_ov_kind = "kneel"
+			_ov.upper_body_only = false
+			_ov.set_clip(_rifle[file])
+			_ov.t = 0.0
+		elif _ov_kind == "kneel":
+			_ov_kind = ""
+			_ov.weight = 0.0
 	if ok:
-		if _prev_input and not inp and sp >= STOP_MIN_SPEED and _rifle.has("Rifle_Run_To_Stop"):
+		if _prev_input and not inp and sp >= STOP_MIN_SPEED and not _aiming and _rifle.has("Rifle_Run_To_Stop"):   # the clip was removed: _rifle never has it, so no stop animation plays
 			_ov_kind = "stop"
 			_ov.upper_body_only = false
 			_ov.set_clip(_rifle["Rifle_Run_To_Stop"])
@@ -182,7 +196,13 @@ func _update_overlay(delta: float, show: bool) -> void:
 	var target := 0.0
 	var done := false
 	var clip_len := maxf(_ov.anim.length, 0.01)
-	if _ov_kind == "stop":
+	if _ov_kind == "kneel":
+		_ov.t += delta * KNEEL_ANIM_SPEED
+		# starting to walk / aim cancels it at once (fast fade), so the legs follow the real movement
+		var keep := ok and not inp and not _aiming and _ov.t < clip_len - 0.2
+		target = 1.0 if keep else 0.0
+		done = _ov.t >= clip_len or (not keep and _ov.weight <= 0.01)
+	elif _ov_kind == "stop":
 		_ov.t += delta
 		target = 1.0 if (ok and not inp and _ov.t < clip_len - 0.25) else 0.0
 		done = _ov.t >= clip_len or (target == 0.0 and _ov.weight <= 0.01 and _ov.t > 0.2)

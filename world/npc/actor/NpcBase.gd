@@ -8,6 +8,7 @@ const HitBoxScript = preload("res://world/npc/NpcHitBox.gd")
 const NpcReward = preload("res://world/NpcReward.gd")
 const HitReactScript = preload("res://world/npc/NpcHitReact.gd")
 const PersonaScript = preload("res://world/npc/NpcPersona.gd")
+const NpcWounds = preload("res://world/npc/NpcWounds.gd")
 
 enum Lod { NEAR, MID, FAR }
 enum Gait { IDLE, WALK, RUN }
@@ -72,6 +73,7 @@ const SURRENDER_BLEND: float = 0.4
 
 const MAX_HP: float = 100.0
 const HIT_STUN: Dictionary = {"head": 0.6, "chest": 0.35, "abdomen": 0.5, "arm": 0.15, "leg": 0.0}   # seconds the citizen stands still after a hit
+const STUN_MOVE: float = 0.35         # share of the normal speed kept while a hit citizen is stunned
 const LIMP_TIME: float = 7.0          # a leg hit: slow for this long
 const LIMP_FACTOR: float = 0.45
 const BULLET_PUSH: float = 14.0       # impulse on the chest of the ragdoll
@@ -80,7 +82,7 @@ const CORPSE_MAX: float = 120.0
 const FADE_TIME: float = 2.0
 const FAR_TICK: float = 0.5           # FAR citizens think / walk this often
 const CULL_TICK: float = 0.1          # a citizen that is off screen / behind a wall (NpcManager._update_cull) thinks / walks this often, without animation
-const MID_TICK: float = 0.05          # MID citizens (30 - 90 m): AI, walking and animation 20 times a second (the picture at that distance cannot show the difference)
+const MID_TICK: float = 0.04          # MID citizens (30 - 90 m): AI, walking and animation 20 times a second (the picture at that distance cannot show the difference)
 
 var npc_id: int = 1
 var female: bool = false
@@ -123,6 +125,8 @@ var _stop_cd: Dictionary = {}         # stop index -> seconds until this stop ma
 var _react: int = React.NONE
 var _react_cd: float = 0.0
 var _scan_t: float = 0.0
+var _car_scan_t: float = 0.0
+var _dodge_cd: float = 0.0
 var _sees: bool = true                # last result of the sight check (surrender / flee)
 var _sight_t: float = 0.0
 var _lost_t: float = 0.0              # seconds the player has been out of sight

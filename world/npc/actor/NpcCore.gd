@@ -1,4 +1,5 @@
 extends "res://world/npc/actor/NpcApi.gd"
+const BakeStatus = preload("res://boot/BakeStatus.gd")
 
 
 func setup(id: int, route_index: int, start_s: float, rng: RandomNumberGenerator) -> bool:
@@ -8,7 +9,7 @@ func setup(id: int, route_index: int, start_s: float, rng: RandomNumberGenerator
 	_rng = rng
 	_speed_factor = rng.randf_range(0.92, 1.08)
 	_persona = PersonaScript.make(rng)
-	var ps := load(NpcCatalog.path_of(id)) as PackedScene
+	var ps := ResourceTrace.load_res(NpcCatalog.path_of(id)) as PackedScene
 	if ps == null:
 		push_error("NpcActor: cannot load " + NpcCatalog.path_of(id))
 		return false
@@ -28,8 +29,11 @@ func setup(id: int, route_index: int, start_s: float, rng: RandomNumberGenerator
 	_player.root_node = _player.get_path_to(_model)
 	var baked: Dictionary = NpcAnimBank.bake(id, _skel, _model.get_path_to(_skel))
 	if baked.is_empty():
+		BakeStatus.put("npc", "fail", "شخصية %d" % id)
 		push_error("NpcActor: animations of citizen %d could not be built." % id)
 		return false
+	if BakeStatus.state("npc") != "fail":
+		BakeStatus.put("npc", "done", "في الذاكرة")
 	_player.add_animation_library(&"", baked["lib"])
 	_speeds = baked["speeds"]
 	_set_route(route_index, start_s)

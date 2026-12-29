@@ -44,6 +44,7 @@ const DEFS: Dictionary = {
 	"scream_fall_short": {"f": ["player/scream_fall_1.ogg"], "db": -2.0, "pitch": [0.97, 1.03], "voices": 2, "prio": true},
 	"scream_fall_long": {"f": ["player/scream_fall_2.ogg"], "db": -2.0, "pitch": [0.97, 1.03], "voices": 2, "prio": true},
 	"player_slide": {"f": ["player/slide.ogg"], "db": -4.0, "pitch": [0.96, 1.04], "gap": 0.3, "voices": 2},   # running slide (MovementSystem.try_slide)
+	"player_slide_loop": {"f": ["player/slide_loop.ogg"], "db": -8.0, "unit": 4.0, "far": 30.0},   # seamless scrape, looped by SlideFx.gd while the slide goes on
 	"player_scream": {"f": ["player/scream_2.ogg"], "db": -2.0, "pitch": [0.96, 1.04], "gap": 0.5, "voices": 2},
 	# ---------------------------------------------------------------- citizens (NPC)
 	"npc_scream_m": {"f": ["npc/scream_m_1.ogg", "player/scream_2.ogg"], "db": -3.0, "pitch": [0.9, 1.08], "gap": 0.25, "voices": 4, "unit": 7.0, "far": 55.0, "filter": 9000.0},
@@ -153,7 +154,7 @@ static func play(host: Node, id: String, vol_db: float = 0.0, pitch: float = 1.0
 
 
 ## 3D sound at a world position. Quieter and duller with distance; nothing is created if it could not be heard anyway.
-static func play_at(host: Node, id: String, pos: Vector3, vol_db: float = 0.0, pitch: float = 1.0) -> AudioStreamPlayer3D:
+static func play_at(host: Node, id: String, pos: Vector3, vol_db: float = 0.0, pitch: float = 1.0, max_db: float = 0.0) -> AudioStreamPlayer3D:
 	var def: Dictionary = DEFS.get(id, {})
 	if not _heard_from(host, pos, float(def.get("far", 60.0))):
 		return null
@@ -161,6 +162,7 @@ static func play_at(host: Node, id: String, pos: Vector3, vol_db: float = 0.0, p
 	if d.is_empty():
 		return null
 	var p := _make_3d(def, d, vol_db, pitch)
+	p.max_db = max_db   # 0 = the usual cap; a boosted sound (Challenger doors) raises it, otherwise the cap would swallow the boost
 	host.add_child(p)
 	p.global_position = pos
 	_track(id, p)
@@ -291,11 +293,11 @@ static func _load(path: String) -> AudioStream:
 		return _cache[path]
 	var s: AudioStream = null
 	if ResourceLoader.exists(path):
-		s = load(path) as AudioStream
+		s = ResourceTrace.load_res(path) as AudioStream
 	if s == null and path.begins_with(ROOT + "car/"):   # tyre_hiss / tyre_blowout / tyre_scrub live in res://audio/car/
 		var alt := "res://audio/car/" + path.get_file()
 		if ResourceLoader.exists(alt):
-			s = load(alt) as AudioStream
+			s = ResourceTrace.load_res(alt) as AudioStream
 	if s == null:
 		push_warning("GameSfx: missing sound " + path)
 	_cache[path] = s

@@ -126,6 +126,29 @@ static func _bone_index(skel: Skeleton3D, short_name: String) -> int:
 
 ## Loads the source skeleton and every clip file now (idempotent). NpcManager calls it while the loading screen is up: the first citizen used to
 ## trigger it in the middle of play (one NpcManager._process call took 183 ms in the log).
+## يخبز حركات كل المواطنين على شاشة التحميل (BakeManager) بدل ما تنخبز وقت ما يظهر كل مواطن أثناء اللعب.
+## شخصية وحدة كل إطار (بدون تجميد)، والنتيجة تبقى في الذاكرة طول الجلسة (_cache). report(p: float) من 0 إلى 1.
+static func bake_all(tree: SceneTree, report: Callable) -> bool:
+	var ids: Array = NpcCatalog.ids()
+	var ok: bool = true
+	for n in ids.size():
+		var id: int = int(ids[n])
+		if not _cache.has(id):
+			var ps := ResourceTrace.load_res(NpcCatalog.path_of(id)) as PackedScene
+			if ps == null:
+				ok = false
+			else:
+				var inst: Node = ps.instantiate()
+				var sk: Skeleton3D = _find_skeleton(inst)
+				if sk == null or bake(id, sk, inst.get_path_to(sk)).is_empty():
+					ok = false
+				inst.free()
+			await tree.process_frame
+		if report.is_valid():
+			report.call(float(n + 1) / float(maxi(ids.size(), 1)))
+	return ok
+
+
 static func prewarm() -> void:
 	_load_sources()
 
@@ -136,7 +159,7 @@ static func _load_sources() -> bool:
 	if _src_failed:
 		return false
 	_src_failed = true
-	var ps := load(SOURCE_SKELETON_SCENE) as PackedScene
+	var ps := ResourceTrace.load_res(SOURCE_SKELETON_SCENE) as PackedScene
 	if ps == null:
 		push_error("NpcAnimBank: cannot load " + SOURCE_SKELETON_SCENE)
 		return false
@@ -162,7 +185,7 @@ static func _load_sources() -> bool:
 		}
 	inst.free()
 	for clip_name in CLIP_FILES.keys():
-		var scene := load(String(CLIP_FILES[clip_name])) as PackedScene
+		var scene := ResourceTrace.load_res(String(CLIP_FILES[clip_name])) as PackedScene
 		if scene == null:
 			push_warning("NpcAnimBank: clip file missing: " + String(CLIP_FILES[clip_name]))
 			continue

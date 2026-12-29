@@ -23,8 +23,13 @@ static func _load() -> void:
 	if c.load(FILE) != OK:
 		return
 	for f in c.get_value("g", "off", []):
+		if String(f) == "ragdoll":
+			continue
 		_off[String(f)] = true
 	for f in c.get_value("g", "open", []):   # still open at launch = the game died during it
+		if String(f) == "ragdoll":
+			push_warning("PoliceGuard: 'ragdoll' was open when the game closed (ignored: closing the game right after a kill is normal)")
+			continue   # a closed game / the editor stop button must not switch the cop ragdoll off for ever
 		_off[String(f)] = true
 		push_warning("PoliceGuard: '%s' was running when the game closed, safe fallback is on" % String(f))
 	_save()

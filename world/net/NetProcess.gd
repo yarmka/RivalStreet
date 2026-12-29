@@ -14,16 +14,34 @@ func _on_peer_left(id: int) -> void:
 		vc.call("peer_left", id)
 	if multiplayer.is_server() and _names.has(id):
 		var left := String(_names[id])
+		if _teams.has(id):   # (kept for REJOIN_RESTORE_MS: see _hello)
+			if _recent_left.size() > 32:
+				_recent_left.clear()
+			_recent_left[left] = [String(_teams[id]), Time.get_ticks_msec()]
 		_names.erase(id)
 		for pid in _authed:
 			if pid != id:
 				_announce.rpc_id(pid, id, left, false, _names.size())
 		_show_announce(left, false, _names.size())
 	_authed.erase(id)
+	for k in _rl_stores:   # section 4: nothing of a peer who left stays in the per-peer tables
+		(_rl_stores[k] as Dictionary).erase(id)
+	_hit_rate.erase(id)
+	_carhit_rate.erase(id)
+	_cvh_rate.erase(id)
+	_credit_ms.erase(id)
+	_anim_rx.erase(id)
+	_anim_last.erase(id)
+	for cp in _car_claim.keys():
+		if int(_car_claim[cp][0]) == id:
+			_car_claim.erase(cp)
+	_auth_nonce.erase(id)
+	_avatar_last.erase(id)
 	_world_resend.erase(id)
 	_hit_bucket.erase(id)
 	_shot_bucket.erase(id)
 	_react_bucket.erase(id)
+	_contact_bucket.erase(id)
 	_my_hit_out.erase(id)
 	_fps_alive.erase(id)
 	_peer_dead.erase(id)
@@ -33,7 +51,6 @@ func _on_peer_left(id: int) -> void:
 		_rdy.erase(id)
 		_broadcast_teams()
 	_pics.erase(id)
-	_gear_flags.erase(id)
 	_free_drone_puppet(id)
 	var pm := _menu()
 	if pm != null and pm.has_method("remove_player"):
@@ -42,6 +59,7 @@ func _on_peer_left(id: int) -> void:
 		if is_instance_valid(_laser_dots[id][0]):
 			_laser_dots[id][0].queue_free()
 		_laser_dots.erase(id)
+	_free_moto_puppet(id)
 	if _heli_puppets.has(id):
 		if is_instance_valid(_heli_puppets[id]):
 			_heli_puppets[id].queue_free()
@@ -53,6 +71,7 @@ func _on_peer_left(id: int) -> void:
 
 
 func _process(delta: float) -> void:
+	_later_tick()
 	_fps_cd_tick(delta)
 	_fps_tick(delta)
 	_bot_net_tick(delta)
@@ -62,24 +81,31 @@ func _process(delta: float) -> void:
 	# اكتشاف
 	if _listener != null:
 		while _listener.get_available_packet_count() > 0:
+			var raw := _listener.get_packet()   # (the sender's address is valid only AFTER get_packet())
 			var ip := _listener.get_packet_ip()
 			var from_port := _listener.get_packet_port()
-			var txt := _listener.get_packet().get_string_from_utf8()
-			var d = JSON.parse_string(txt)
+			if ip == "" or raw.size() > DISC_MAX_BYTES:
+				continue
+			var d = JSON.parse_string(raw.get_string_from_utf8())
 			if not (d is Dictionary):
 				continue
-			var kind := String(d.get("g", ""))
+			var kind := str(d.get("g", ""))
 			if kind == "ch15p":     # somebody pings my room: answer at once (he measures the round trip)
-				if is_host:
+				if is_host and _disc_ok(ip + kind, 100):
 					_listener.set_dest_address(ip, from_port)
 					_listener.put_packet(JSON.stringify({"g": "ch15r", "n": d.get("n", 0)}).to_utf8_buffer())
 			elif kind == "ch15r":
 				_room_ping_reply(ip, int(d.get("n", 0)))
-			elif kind == "ch15" and d.get("tok", "") != _tok:
+			elif kind == "ch15" and str(d.get("tok", "")) != _tok and _disc_ok(ip + kind, 300):
+				if not _found.has(ip) and _found.size() >= MAX_FOUND_ROOMS:
+					continue   # the list is full (a flood of fake rooms can not grow it)
+				var clean := _clean_room(d)
+				if clean.is_empty():
+					continue
 				var old: Dictionary = _found.get(ip, {})
-				d["seen"] = Time.get_ticks_msec() / 1000.0
-				d["ping"] = int(old.get("ping", 0))
-				_found[ip] = d
+				clean["seen"] = Time.get_ticks_msec() / 1000.0
+				clean["ping"] = int(old.get("ping", 0))
+				_found[ip] = clean
 				if old.is_empty():
 					rooms_changed.emit(rooms())
 				_room_ping_send(ip)
@@ -104,6 +130,8 @@ func _process(delta: float) -> void:
 			for t in _targets:
 				_caster.set_dest_address(t, DISC_PORT)
 				_caster.put_packet(buf)
+	if in_room:
+		_send_ragdoll_pose(delta, get_tree().get_first_node_in_group("player"))
 	# إرسال موقعي: يتكيّف مع الحركة (20 مرة/ث وأنت تتحرك، 4 مرات/ث وأنت واقف). كل حزمة عليها ختم وقت جهازي، والباقون يرسمونك متأخر 0.1 ث بين حزمتين (NetInterp).
 	if in_room and multiplayer.multiplayer_peer != null and multiplayer.get_peers().size() > 0:
 		_send_t -= delta
@@ -115,10 +143,10 @@ func _process(delta: float) -> void:
 			var beat := _car_idle_t >= HEARTBEAT or _late_ticks > 0
 			_send_cars(beat)   # a parked car I own is re-sent every second (and many times right after somebody joins)
 			_send_heli(beat)   # the same for the helicopter
+			_send_moto(beat)   # دراجتي
 			_send_drone(beat)  # my FPV drone (the others see it fly)
 			if _gear_resend:
 				_gear_resend = false
-				_mine_gear.rpc(_my_mining)   # a newcomer learns whether I am in a cave (helmet + pickaxe)
 			if _car_idle_t >= HEARTBEAT:
 				_car_idle_t = 0.0
 			if _late_ticks > 0:
@@ -178,14 +206,6 @@ func _process(delta: float) -> void:
 		var a: CharacterPlayer = _avatars[id]
 		if not is_instance_valid(a):
 			continue
-		var want_gear: bool = bool(_gear_flags.get(id, false))   # mining: helmet + pickaxe on his body while he is in a cave
-		if want_gear != a.has_meta("mine_gear"):
-			if want_gear:
-				MineGear.attach_puppet(a)
-				a.set_meta("mine_gear", true)
-			else:
-				MineGear.detach_puppet(a)
-				a.remove_meta("mine_gear")
 		_check_stale(id, a)
 		_apply_queued_anim(a)
 		a.puppet_anim_tick(delta)
@@ -263,6 +283,48 @@ func _status_tick(delta: float) -> void:
 		if ni != null and ni.has_data() and ni.age() > LOST_WARN_S:
 			warns.append(String(a.get_meta("pname", "Player")))
 	_status.call("show_info", room_ping_ms(), warns)
+
+
+## Discovery packets carry no signature (a LAN has no trusted party), so they are only limited and cleaned:
+## a minimum gap per sender and kind, and every field of a room is re-built with a fixed type and length.
+func _disc_ok(key: String, gap_ms: int) -> bool:
+	var now := Time.get_ticks_msec()
+	if now - int(_disc_last.get(key, -100000)) < gap_ms:
+		return false
+	if _disc_last.size() > 256:
+		_disc_last.clear()
+	_disc_last[key] = now
+	return true
+
+
+static func _disc_int(v, dflt: int) -> int:
+	return int(v) if typeof(v) == TYPE_INT or typeof(v) == TYPE_FLOAT else dflt
+
+
+static func _disc_str(v, max_len: int) -> String:
+	return (v as String).strip_edges().substr(0, max_len) if v is String else ""
+
+
+func _clean_room(d: Dictionary) -> Dictionary:
+	var map_path := _disc_str(d.get("map", ""), 120)
+	if not map_path.begins_with("res://") or ".." in map_path:
+		return {}
+	var mx := clampi(_disc_int(d.get("max", 10), 10), 1, 32)
+	var port := _disc_int(d.get("port", GAME_PORT), GAME_PORT)
+	if port < 1024 or port > 65535:
+		port = GAME_PORT
+	return {
+		"g": "ch15",
+		"tok": _disc_str(d.get("tok", ""), 32),
+		"name": _disc_str(d.get("name", ""), 40),
+		"host": _disc_str(d.get("host", ""), 30),
+		"map": map_path,
+		"max": mx,
+		"locked": d.get("locked", false) == true,
+		"port": port,
+		"v": _disc_int(d.get("v", 0), 0),
+		"players": clampi(_disc_int(d.get("players", 0), 0), 0, mx),
+	}
 
 
 func _room_ping_send(ip: String) -> void:

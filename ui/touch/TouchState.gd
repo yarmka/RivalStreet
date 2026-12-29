@@ -112,6 +112,18 @@ func car_is_held(id: String) -> bool:
 	return (car_drive_ui or car_gunner or car_passenger) and _btn_touch.has(id)
 
 
+func set_bike_auto(on: bool) -> void:
+	if bike_auto != on:
+		bike_auto = on
+		_canvas.queue_redraw()
+
+
+func set_bike_gear(gear: int) -> void:
+	if gear != _bike_gear:
+		_bike_gear = gear
+		_canvas.queue_redraw()
+
+
 func set_car_speed(kmh: int) -> void:
 	if kmh != _car_kmh:
 		_car_kmh = kmh

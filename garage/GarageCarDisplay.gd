@@ -9,8 +9,8 @@ extends Node3D
 ## تتغيّر السيارة المعروضة (للواجهة: اسم السيارة)
 signal car_changed(car_id: String, label: String)
 
-const CAR_ORDER: Array[String] = ["bmw", "supra", "challenger", "nissan", "audi", "m5", "landcruiser", "camry", "matv"]
-const LABELS := {"bmw": "Luxury Coupe", "supra": "Sport Coupe GT", "challenger": "Muscle Car", "nissan": "4x4 Pickup", "audi": "Sport Wagon", "m5": "Super Sedan", "landcruiser": "Desert SUV", "camry": "Family Sedan", "matv": "Armored Truck"}
+const CAR_ORDER: Array[String] = ["bmw", "supra", "challenger", "nissan", "audi", "m5", "landcruiser", "matv"]
+const LABELS := {"bmw": "Luxury Coupe", "supra": "Sport Coupe GT", "challenger": "Muscle Car", "nissan": "4x4 Pickup", "audi": "Sport Wagon", "m5": "Super Sedan", "landcruiser": "Desert SUV", "matv": "Armored Truck"}
 ## السيارة واقفة مباشرة على أرضية الكراج (لا توجد منصة)
 const TOP_Y := 0.02
 const DRAG_RAD_PER_PX := 0.009
@@ -123,7 +123,7 @@ func _request_all() -> void:
 		if _cars.has(id) or _requested.has(id):
 			continue
 		_requested.append(id)
-		ResourceLoader.load_threaded_request(String(CarVehicle.PROFILES[id]["model"]))
+		ResourceTrace.threaded_request(String(CarVehicle.PROFILES[id]["model"]))
 
 
 func _process(delta: float) -> void:
@@ -132,7 +132,7 @@ func _process(delta: float) -> void:
 		var path := String(CarVehicle.PROFILES[id]["model"])
 		var st := ResourceLoader.load_threaded_get_status(path)
 		if st == ResourceLoader.THREAD_LOAD_LOADED:
-			var ps := ResourceLoader.load_threaded_get(path) as PackedScene
+			var ps := ResourceTrace.threaded_get(path) as PackedScene
 			_requested.erase(id)
 			if ps != null:
 				_spawn_hidden(ps, id)

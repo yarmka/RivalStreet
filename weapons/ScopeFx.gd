@@ -4,7 +4,7 @@ extends Node
 
 const SHADER := """
 shader_type canvas_item;
-uniform sampler2D scr : hint_screen_texture, filter_linear_mipmap;
+uniform sampler2D scr : hint_screen_texture, filter_linear;
 uniform float open = 0.0;
 uniform float nv = 0.0;
 uniform float t = 0.0;
@@ -33,6 +33,29 @@ void fragment() {
 }
 """
 
+## Day scope. It only darkens and draws black, so it is black with an alpha: identical pixels, the screen is never read.
+const PLAIN_SHADER := """
+shader_type canvas_item;
+render_mode blend_mix, unshaded;
+uniform float open = 0.0;
+uniform vec2 res = vec2(1600.0, 720.0);
+void fragment() {
+	vec2 p = (UV - 0.5) * vec2(res.x / res.y, 1.0);
+	float r = 0.46;
+	float d = length(p);
+	float keep = 1.0 - smoothstep(r * 0.72, r, d) * 0.55;
+	float wv = abs(p.y) > 0.11 ? 0.0034 : 0.0009;
+	float wh = abs(p.x) > 0.11 ? 0.0034 : 0.0009;
+	float line = 0.0;
+	if (abs(p.x) < wv && abs(p.y) < r && abs(p.y) > 0.008) line = 1.0;
+	if (abs(p.y) < wh && abs(p.x) < r && abs(p.x) > 0.008) line = 1.0;
+	keep *= 1.0 - line * 0.92;
+	keep *= 1.0 - smoothstep(r - 0.003, r + 0.003, d);
+	COLOR = vec4(0.0, 0.0, 0.0, (1.0 - keep) * open);
+}
+"""
+
+var _plain_mat: ShaderMaterial
 var _rect: ColorRect
 var _mat: ShaderMaterial
 var _dot: MeshInstance3D
@@ -50,7 +73,11 @@ func _ready() -> void:
 	sh.code = SHADER
 	_mat = ShaderMaterial.new()
 	_mat.shader = sh
-	_rect.material = _mat
+	var plain := Shader.new()
+	plain.code = PLAIN_SHADER
+	_plain_mat = ShaderMaterial.new()
+	_plain_mat.shader = plain
+	_rect.material = _plain_mat
 	_rect.visible = false
 	cl.add_child(_rect)
 	_dot = make_dot()
@@ -120,15 +147,20 @@ static func place_dot(d: MeshInstance3D, pos: Vector3, n: Vector3, cam_pos: Vect
 	d.global_transform = Transform3D(Basis(b * size, t * (size / c), n * size), pos + n * 0.002)
 
 
+## (the normal scope uses PLAIN_SHADER: same picture by alpha blending, no screen copy)
 ## e: scope blend 0..1, nv: night vision on, hit: {position, normal, dist} or empty (aim is not on anything), res: screen size.
 func tick(delta: float, e: float, nv: bool, hit: Dictionary, res: Vector2) -> void:
 	_t += delta
 	_rect.visible = e > 0.001
 	if _rect.visible:
-		_mat.set_shader_parameter("open", clampf(e * 1.4, 0.0, 1.0))
-		_mat.set_shader_parameter("nv", 1.0 if nv else 0.0)
-		_mat.set_shader_parameter("t", fmod(_t, 50.0))
-		_mat.set_shader_parameter("res", res)
+		var m: ShaderMaterial = _mat if nv else _plain_mat
+		if _rect.material != m:
+			_rect.material = m
+		m.set_shader_parameter("open", clampf(e * 1.4, 0.0, 1.0))
+		m.set_shader_parameter("res", res)
+		if nv:
+			m.set_shader_parameter("nv", 1.0)
+			m.set_shader_parameter("t", fmod(_t, 50.0))
 	var on := e > 0.6 and not hit.is_empty()
 	_dot.visible = on
 	if on:

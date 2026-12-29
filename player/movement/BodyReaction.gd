@@ -9,9 +9,12 @@ extends "res://player/movement/MovementModule.gd"
 
 const T = preload("res://player/movement/MovementTuning.gd")
 const Modifier = preload("res://player/movement/BodyReactionModifier.gd")
+const Steps = preload("res://player/movement/StumbleStepModifier.gd")
+const Balance = preload("res://player/movement/BalanceSystem.gd")
 
 var _mod: SkeletonModifier3D = null
-var _last_send_ms: int = 0
+var _steps: SkeletonModifier3D = null
+var _last_send_ms: Dictionary = {}   # zone -> ms (per zone: a leg hit must not be dropped by a chest hit in the same tick)
 
 
 func _on_setup() -> void:
@@ -22,9 +25,14 @@ func _on_setup() -> void:
 	_mod = Modifier.new()
 	_mod.name = "BodyReaction"
 	sk.add_child(_mod)
+	_steps = Steps.new()
+	_steps.name = "StumbleSteps"
+	sk.add_child(_steps)
 	for i in sk.get_child_count():
 		if sk.get_child(i) is PoseCache:
-			sk.move_child(_mod, sk.get_child(i).get_index())   # before PoseCache (it stores the final pose for the visible body)
+			var cache: Node = sk.get_child(i)
+			sk.move_child(_mod, cache.get_index())   # before PoseCache (it stores the final pose for the visible body)
+			sk.move_child(_steps, cache.get_index())
 			break
 
 
@@ -35,6 +43,8 @@ func is_puppet() -> bool:
 func reset() -> void:
 	if _mod != null:
 		_mod.call("clear")
+	if _steps != null:
+		_steps.call("clear")
 
 
 func on_disabled() -> void:
@@ -46,6 +56,9 @@ func on_hit(zone: String, dir: Vector3, amount: float) -> void:
 	if is_puppet() or _mod == null:
 		return
 	var strength: float = clampf(amount / T.REACT_DAMAGE_REF, T.REACT_MIN_STRENGTH, T.REACT_MAX_STRENGTH)
+	if T.REACT_SPEED_FORCE:   # the result is sent, so the others see the same force
+		var v := Vector3(_p.velocity.x, 0.0, _p.velocity.z)
+		strength = minf(strength * Balance.motion_factor(v, dir, float(_p.sprint_speed)), T.REACT_MAX_STRENGTH)
 	trigger(zone, dir, strength, true)
 
 
@@ -55,10 +68,15 @@ func trigger(zone: String, dir: Vector3, strength: float, send: bool) -> void:
 		return
 	_face(_mod)
 	_mod.call("add_hit", zone, dir, strength)
+	if T.STEP_ENABLED and _steps != null and _on_feet():
+		if zone == "stumble":
+			_steps.call("start", dir, strength)
+		elif zone == "leg":
+			_steps.call("buckle", strength)
 	if send and T.REACT_SYNC:
 		var now: int = Time.get_ticks_msec()
-		if now - _last_send_ms >= T.REACT_SEND_INTERVAL_MS:
-			_last_send_ms = now
+		if now - int(_last_send_ms.get(zone, -100000)) >= T.REACT_SEND_INTERVAL_MS:
+			_last_send_ms[zone] = now
 			_p.get_tree().call_group("lan_net", "send_reaction", zone, dir, strength)
 
 
@@ -76,6 +94,11 @@ func _face(m: SkeletonModifier3D) -> void:
 	var vr: Node3D = _p.get("visual_root") as Node3D
 	if vr != null:
 		m.set("char_right", vr.global_basis.x.normalized())
+
+
+## Steps only for a body standing on its own legs (not seated, rolling or swimming).
+func _on_feet() -> bool:
+	return _p.get("car_busy") != true and _p.get("_rolling") != true and _p.get("swimming") != true and not _p.has_meta("car_clip")
 
 
 ## No reaction on a body that is dead or lying in the ragdoll.

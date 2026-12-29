@@ -17,13 +17,13 @@ var _scrape_v := 0.0
 
 func _ready() -> void:
 	for n in ["crash_l", "crash_m", "crash_h"]:
-		var st := load(PATH + n + ".wav") as AudioStream
+		var st := ResourceTrace.load_res(PATH + n + ".wav") as AudioStream
 		if st == null:
 			push_warning("CrashSfx: missing " + PATH + n + ".wav")
 		_s.append(st)
 	for e in [[0, "res://audio/sfx/car/crash_l2.ogg"], [2, "res://audio/sfx/car/crash_h2.ogg"]]:
 		if ResourceLoader.exists(String(e[1])):
-			_extra[int(e[0])].append(load(String(e[1])) as AudioStream)
+			_extra[int(e[0])].append(ResourceTrace.load_res(String(e[1])) as AudioStream)
 	for i in 3:   # a few players so quick hits can overlap
 		var p := AudioStreamPlayer.new()
 		add_child(p)

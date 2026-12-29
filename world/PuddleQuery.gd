@@ -44,12 +44,25 @@ static func _fbm3(p: Vector2) -> float:
 	return v / 0.875
 
 
+const _Map = preload("res://world/PuddleMap.gd")
+
+
 ## 0..1 puddle amount at world x / z for the wetness `wet` (the shader's `puddle` value, before the flat-ground mask).
-static func amount(x: float, z: float, wet: float) -> float:
+## `y` (optional): the height of the thing that touches the water. Where the basin map knows the ground, a surface far above it (a roof) has no puddle.
+static func amount(x: float, z: float, wet: float, y: float = NAN) -> float:
 	if wet <= 0.01:
 		return 0.0
 	var q := Vector2(x, z) * 0.30
 	q += 0.9 * Vector2(_noise2(q * 1.3 + Vector2(3.1, 3.1)), _noise2(q * 1.3 + Vector2(8.7, 8.7)))
 	var nn: float = _fbm3(q)
-	var thr: float = 0.80 - 0.18 * sqrt(clampf(wet, 0.0, 1.0))
-	return smoothstep(thr, thr + 0.04, nn)
+	var pw: float = sqrt(clampf(wet, 0.0, 1.0))
+	var basin: float = _Map.basin_at(x, z)
+	if basin < 0.0:   # no basin map here: plain noise blobs (the same formula as the shader without a map)
+		return smoothstep(0.60 - 0.28 * pw, 0.64 - 0.28 * pw, nn)
+	if not is_nan(y):
+		var gy: float = _Map.ground_at(x, z)
+		if not is_nan(gy) and absf(y - gy) > _Map.GROUND_TOL:
+			return 0.0
+	var v: float = nn * 0.55 + basin * 0.65
+	var thr: float = lerpf(0.72, 0.22, pw)
+	return smoothstep(thr, thr + 0.04, v)

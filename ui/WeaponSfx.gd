@@ -101,17 +101,27 @@ static func net(host: Node, kind: String, volume_db: float = -6.0, pitch: float 
 
 
 ## Builds the shot sounds once (call it early so the first shot does not stutter).
-static func warm_up() -> void:
-	# the recorded weapon sounds are loaded now (the first shot must not stutter)
-	GameSfx.warm_up(PackedStringArray(["m4_shot", "m4_shot_mid", "m4_shot_far", "sniper_shot", "sniper_shot_mid", "sniper_shot_far",
-			"beretta_shot", "beretta_shot_mid", "beretta_shot_far", "whiz", "whiz_close", "impact_car", "impact_metal", "impact_hard"]))
+## أصوات الأسلحة المسجلة (تتحمل واحد واحد من WarmUp).
+const WARM_SOUND_IDS: Array[String] = ["m4_shot", "m4_shot_mid", "m4_shot_far", "sniper_shot", "sniper_shot_mid", "sniper_shot_far",
+		"beretta_shot", "beretta_shot_mid", "beretta_shot_far", "whiz", "whiz_close", "impact_car", "impact_metal", "impact_hard"]
+
+
+## الأنواع اللي تتبنى بالكود (WarmUp يبني نوع واحد في كل خطوة).
+static func warm_kinds() -> Array:
 	var kinds: Array = ["akm_layer", "uzi_layer", "hit", "hit_head", "dry", "mag_out", "mag_in", "bolt", "rocket_in", "rpg_shot", "boom", "boom_m", "boom_f"]
 	if not (GameSfx.has("m4_shot") and GameSfx.has("sniper_shot")):
 		# only without the recordings: build the procedural shots (they cost startup time, so they are skipped otherwise)
 		kinds.append_array(["shot0", "shot1", "shot2", "shotm0", "shotm1", "shotm2", "shotf0", "shotf1", "shotf2"])
 	if not (GameSfx.has("whiz") and GameSfx.has("whiz_close")):
 		kinds.append_array(["whiz", "whiz_close"])
-	for k in kinds:
+	return kinds
+
+
+static func warm_up() -> void:
+	# the recorded weapon sounds are loaded now (the first shot must not stutter)
+	# (WarmUp no longer calls this: it does the same work one item per step, with an equal pause between the steps)
+	GameSfx.warm_up(PackedStringArray(WARM_SOUND_IDS))
+	for k in warm_kinds():
 		stream(k)
 
 

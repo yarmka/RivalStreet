@@ -114,8 +114,8 @@ func _wall_absorb(fdir: Vector3, closing: float) -> void:
 		chassis.linear_velocity = v - f * (rebound * ImpactModel.rebound_cut(closing))
 	var av: Vector3 = chassis.angular_velocity
 	var rest := Vector3(av.x, 0.0, av.z)
-	if rest.length() > 5.0:
-		rest = rest.normalized() * 5.0
+	if rest.length() > 8.0:   # was 5.0: a hard wall hit can now tip / roll the car
+		rest = rest.normalized() * 8.0
 		chassis.angular_velocity = Vector3(rest.x, av.y, rest.z)
 
 

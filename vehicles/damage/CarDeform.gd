@@ -20,25 +20,26 @@ extends Node
 ##      d.crush(world_pos, world_dir_the_obstacle_pushed, energy_joules, patch_width_m)       # (dent(pos, dir, strength 0..1) is the old call, kept)
 ##      d.on_crush = func(pos, dir, depth_m, mode, zone_len_m, width_m): ...                 # called on the main thread when a crush was solved
 
-const MAX_DISP := 0.6          # m: the farthest any vertex may be from where the model had it (was 0.9)
-const MAX_CRUSH := {"front": 0.55, "rear": 0.50, "side": 0.30, "top": 0.20}   # m: the body can NOT be crushed deeper than this in total, however many hits (a real crumple zone bottoms out on the engine / cabin: after that the metal only scrapes)
-const MIN_ENERGY := 1200.0     # J: below this a bump leaves no mark
-const MAX_BACKLOG := 6
+const MAX_DISP := 0.34         # m: the farthest any vertex may be from where the model had it (was 0.9)
+const MAX_CRUSH := {"front": 0.30, "rear": 0.28, "side": 0.20, "top": 0.14}   # m: the body can NOT be crushed deeper than this in total, however many hits (a real crumple zone bottoms out on the engine / cabin: after that the metal only scrapes)
+const MIN_ENERGY := 2500.0    # J: below this a bump leaves no mark
+const MAX_BACKLOG := 2
 const ZONE_CAP := 0.72         # the crumple zone can be crushed to this share of its length (above it the folds would turn inside out)
 const FALL_N := 0.55           # how far (x the half width of the contact patch) the dent fades out sideways
 const FOLD_LAMBDA := 0.17      # m: spacing of the buckling folds
-const EDGE_TARGET := 0.085     # m: edges longer than this inside a dent are split
-const TRI_BUDGET_CAR := 36000  # extra triangles a car may get in total (a cheap phone GPU must still draw it)
-const TRI_BUDGET_HIT := 9000   # ... per hit
-const MAX_SUB_PASSES := 5
-const SKIP_PREFIX := ["tire", "Tire", "Rim", "rim", "brake", "Brake", "Wheel", "wheel", "Disc", "disc", "Caliper", "caliper", "Pivot_", "Steering", "steering"]
+const EDGE_TARGET := 0.17      # m: edges longer than this inside a dent are split
+const TRI_BUDGET_CAR := 10000  # extra triangles a car may get in total (a cheap phone GPU must still draw it)
+const TRI_BUDGET_HIT := 2000   # ... per hit
+const MAX_SUB_PASSES := 2
+const SKIP_PREFIX := ["tire", "Tire", "Rim", "rim", "brake", "Brake", "Wheel", "wheel", "Disc", "disc", "Caliper", "caliper", "Pivot_", "Steering", "steering",
+	"seats", "rearseats", "rear_seatbackrest", "seatbelt", "Dashboard", "InteriorAlcntr", "sunvisors", "interior_mirror", "plds", "Engine", "Box003"]   # the cabin and the engine are rigid: they never bend (and cost no time)
 const GLASS_MATS := ["Material_699", "Window", "Material.001", "Glass", "GlassClear"]
 # stiffness per metre of width in SI: [A (N/m), B (N/m^2)], the order of magnitude of the NHTSA / CRASH3 passenger car categories
 const STIFF := {
-	"front": [42000.0, 850000.0],
-	"rear": [32000.0, 550000.0],
-	"side": [24000.0, 280000.0],
-	"top": [15000.0, 120000.0],
+	"front": [55000.0, 1500000.0],
+	"rear": [45000.0, 1100000.0],
+	"side": [34000.0, 650000.0],
+	"top": [22000.0, 320000.0],
 }
 const ST_IDLE := 0
 const ST_MEASURE := 1
@@ -101,11 +102,17 @@ func reset() -> void:
 			mi.mesh = it["orig_mesh"]
 	_items.clear()
 	_prepped = false
+	_warm_i = 0
 	_tri_added = 0
+	set_process(true)
+
+
+var warm := false           # true (player cars): read the meshes ahead of the first crash
+var _warm_i := 0             # next mesh whose arrays are read ahead of time (one per frame)
 
 
 func _ready() -> void:
-	set_process(not _backlog.is_empty())
+	set_process(true)
 
 
 func _exit_tree() -> void:
@@ -155,6 +162,17 @@ func _prep() -> void:
 	_dims = Vector3(maxf(_dims.x, 0.5), maxf(_dims.y, 0.5), maxf(_dims.z, 0.5))
 
 
+## glass at the very front / rear and low down = a head / tail lamp cover, not a window
+func _is_lamp(mi: MeshInstance3D, verts: PackedVector3Array) -> bool:
+	var xf: Transform3D = _model.global_transform.affine_inverse() * mi.global_transform
+	var b := AABB(xf * verts[0], Vector3.ZERO)
+	for v in verts:
+		b = b.expand(xf * v)
+	var zc: float = absf(b.get_center().z - _box.get_center().z) / maxf(_box.size.z, 0.01)
+	var yc: float = (b.get_center().y - _box.position.y) / maxf(_box.size.y, 0.01)
+	return zc > 0.36 and yc < 0.66
+
+
 ## Reads the vertex data of one mesh (main thread, once, only for meshes a hit reaches).
 func _ensure_surfaces(it: Dictionary) -> void:
 	if it["surfs"] != null:
@@ -170,6 +188,8 @@ func _ensure_surfaces(it: Dictionary) -> void:
 		var verts: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
 		var mname := String(mat.resource_name) if mat != null else ""
 		var glass: bool = GLASS_MATS.has(mname) or (mname.begins_with("Glass_") and mname.substr(6).is_valid_int())
+		if glass and verts.size() >= 3 and _is_lamp(it["mi"], verts):
+			glass = false   # a lamp lens is crushed with the body around it (it used to float in front of the dent)
 		var skip: bool = glass or verts.size() < 3
 		var sf: Dictionary = {"skip": skip, "arrays": arrays, "mat": mat, "prim": Mesh.PRIMITIVE_TRIANGLES, "sub": false}
 		if not skip:
@@ -206,6 +226,8 @@ func _process(_delta: float) -> void:
 	_tasks = still
 	if not _tasks.is_empty():
 		return
+	if _backlog.is_empty() and _stage == ST_IDLE and _warm_one():
+		return
 	if _stage == ST_MEASURE:
 		_after_measure()
 	elif _stage == ST_APPLY:
@@ -215,6 +237,26 @@ func _process(_delta: float) -> void:
 			set_process(false)
 		else:
 			_begin(_backlog.pop_front())
+
+
+## Reads one mesh's vertex data (and welds its normals) while nothing is crashing, so the FIRST hit does not stop to do it. false = all done.
+func _warm_one() -> bool:
+	if not warm or _model == null or not is_instance_valid(_model) or not _model.is_inside_tree():
+		return false
+	if not _prepped:
+		_prep()
+		return true
+	while _warm_i < _items.size():
+		var it: Dictionary = _items[_warm_i]
+		_warm_i += 1
+		if bool(it["dead"]) or not is_instance_valid(it["mi"]) or it["surfs"] != null:
+			continue
+		_ensure_surfaces(it)
+		for sf in it["surfs"]:
+			if not bool(sf["skip"]):
+				_weld_normals(sf)
+		return true
+	return false
 
 
 ## Works out the geometry of the hit (which side, how long the crumple zone is, how wide the patch is) and starts stage 1.
@@ -238,7 +280,7 @@ func _begin(ev: Dictionary) -> void:
 	var width: float = float(ev["w"])
 	var av: float = clampf(0.30 * _dims.y, 0.30, 0.60)
 	if mode == "front" or mode == "rear":
-		lz = clampf(0.30 * _dims.z, 0.8, 1.8)
+		lz = clampf(0.22 * _dims.z, 0.7, 1.15)
 		if width <= 0.0:
 			width = 0.55 * _dims.x
 	elif mode == "side":
@@ -258,8 +300,14 @@ func _begin(ev: Dictionary) -> void:
 		"p": ev["p"], "d": d_w, "th": th_w, "tv": tv_w, "e": float(ev["e"]), "mode": mode, "lz": lz,
 		"width": width, "ah": maxf(width * 0.5, 0.15), "av": av,
 	}
-	# stage 1: the front-most skin under the footprint and how crushed it already is
+	# stage 1: the front-most skin under the footprint and how crushed it already is (cheap: done right now, not a frame later)
 	_dispatch(ST_MEASURE, {})
+	if _stage == ST_MEASURE:
+		for t in _tasks:
+			WorkerThreadPool.wait_for_task_completion(int(t["id"]))
+			_done.append(t)
+		_tasks.clear()
+		_after_measure()
 
 
 ## Starts one worker task per mesh near the hit. `extra` is merged into every job.
@@ -295,9 +343,9 @@ func _dispatch(stage: int, extra: Dictionary) -> void:
 		job.merge(extra, true)
 		var id: int
 		if stage == ST_MEASURE:
-			id = WorkerThreadPool.add_task(_measure.bind(job), false, "CarDeform measure")
+			id = WorkerThreadPool.add_task(_measure.bind(job), true, "CarDeform measure")
 		else:
-			id = WorkerThreadPool.add_task(_apply.bind(job), false, "CarDeform apply")
+			id = WorkerThreadPool.add_task(_apply.bind(job), true, "CarDeform apply")
 		_tasks.append({"id": id, "item": i, "job": job})
 	_done.clear()
 	_stage = stage
@@ -675,7 +723,7 @@ func _displace(sf: Dictionary, job: Dictionary) -> bool:
 	var lam: float = job["lam"]
 	var maxd: float = MAX_DISP * isc
 	var q_out: float = 1.0 + float(job["fall"])
-	var pull_k: float = 0.07 * minf(1.0, dc / 0.30)
+	var pull_k: float = 0.025 * minf(1.0, dc / 0.30)
 	var moved := PackedByteArray()
 	moved.resize(n)
 	var any := false
@@ -709,14 +757,17 @@ func _displace(sf: Dictionary, job: Dictionary) -> bool:
 			var env: float = sin(PI * clampf(tc, 0.0, 1.0))
 			var phase: float = tc * lz / lam * TAU + sin(us * 7.3) * 1.7
 			var bulge: float = (0.30 + 0.70 * (0.5 + 0.5 * sin(phase))) * env
-			var outk: float = 0.22 * amp * ks * bulge
+			var outk: float = 0.08 * amp * ks * bulge
 			if nn.dot(down) > 0.5:
 				outk *= 0.25   # the underside does not fold down into the road
 			disp += nn * outk
 		var lat: Vector3 = rel - d * ud
 		disp -= lat * (pull_k * w * g)   # the sheet is drawn in towards the impact axis
 		var nz: float = sin(us * 23.0 + uh * 17.0) * cos(ud * 19.0 - us * 11.0)   # a little unevenness (low frequency: no sparkle); the same for every panel
-		disp += d * (0.05 * amp * g * nz)
+		disp += d * (0.015 * amp * g * nz)
+		# sharp creases: sheet metal folds along lines, it does not bend like rubber (triangle wave = hard ridges)
+		var cr: float = absf(fposmod(us * 2.9 + uh * 4.7 + sin(ud * 6.0), 2.0) - 1.0) - 0.5
+		disp += d * (0.05 * amp * g * cr)
 		var nvp: Vector3 = v + disp * isc
 		var tot: Vector3 = nvp - orig[i]
 		var tl: float = tot.length()

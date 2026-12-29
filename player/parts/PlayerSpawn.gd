@@ -4,7 +4,7 @@ extends "res://player/parts/PlayerIntro.gd"
 ## Picks one of the map's spawn points (world/SpawnPoints.gd) and stands the player there, facing into the city.
 ## after_death: the point farthest from the death place; otherwise a random safe point. No spawn points on the map: the old start position.
 func _go_to_spawn_point(after_death: bool) -> void:
-	if FpsMode.active and (FpsTeams.my_team == FpsTeams.RED or FpsTeams.my_team == FpsTeams.BLUE):
+	if false and (FpsTeams.my_team == FpsTeams.RED or FpsTeams.my_team == FpsTeams.BLUE):
 		go_to_team_spawn(FpsTeams.my_team, FpsTeams.my_slot)   # FPS team map: every player always comes back on his own square
 		return
 	var sp: Dictionary = SpawnPoints.pick(get_tree(), _death_position if after_death else null)
@@ -13,7 +13,7 @@ func _go_to_spawn_point(after_death: bool) -> void:
 		return
 	# a small random offset (the points are checked free for 3 m around): two players joining at the same time do not stand inside each other
 	var jitter := Vector3(randf_range(-1.5, 1.5), 0.0, randf_range(-1.5, 1.5))
-	if FpsMode.active:   # FPS team map: exactly on the square, so the players stand in a neat row
+	if false:   # FPS team map: exactly on the square, so the players stand in a neat row
 		jitter = Vector3.ZERO
 	_place_on_ground((sp["pos"] as Vector3) + jitter)
 	_face_yaw(float(sp["yaw"]))

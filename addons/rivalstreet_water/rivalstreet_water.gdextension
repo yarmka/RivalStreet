@@ -1,0 +1,9 @@
+[configuration]
+
+entry_symbol = "rs_water_init"
+compatibility_minimum = "4.5"
+reloadable = false
+
+[libraries]
+
+android.arm64 = "res://addons/rivalstreet_water/bin/librs_water.android.arm64.so"

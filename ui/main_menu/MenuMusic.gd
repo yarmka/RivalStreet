@@ -22,7 +22,7 @@ static func ensure(tree: SceneTree) -> Node:
 	var found := tree.root.get_node_or_null(NODE_NAME)
 	if found != null:
 		return found
-	var m: Node = load("res://ui/main_menu/MenuMusic.gd").new()
+	var m: Node = ResourceTrace.load_res("res://ui/main_menu/MenuMusic.gd").new()
 	m.name = NODE_NAME
 	tree.root.add_child(m)
 	return m
@@ -33,7 +33,7 @@ func _ready() -> void:
 	if not ResourceLoader.exists(PATH):
 		push_warning("MenuMusic: " + PATH + " not found")
 		return
-	var stream := load(PATH) as AudioStream
+	var stream := ResourceTrace.load_res(PATH) as AudioStream
 	if stream == null:
 		return
 	if stream is AudioStreamOggVorbis:

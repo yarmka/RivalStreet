@@ -3,16 +3,10 @@ extends "res://world/net/NetApi.gd"
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
-	MineState.listeners.append(_on_mine_state)   # mining: helmet + pickaxe of this player are shown to the others
 	add_to_group("profile_listeners")
 	add_to_group("lan_net")
 	multiplayer.peer_disconnected.connect(_on_peer_left)
-	multiplayer.peer_connected.connect(func(id: int):
-		_tune_peer(id)
-		PP.load_profile()
-		if PP.avatar_bytes.size() > 0:
-			_avatar.rpc_id(id, PP.avatar_bytes)
-		_kick_resync())
+	multiplayer.peer_connected.connect(_on_peer_joined)
 	multiplayer.connected_to_server.connect(_on_connected)
 	multiplayer.connection_failed.connect(func(): _fail("تعذر الاتصال بالروم"))
 	multiplayer.server_disconnected.connect(_host_gone)
@@ -25,7 +19,91 @@ func _ready() -> void:
 
 
 func _exit_tree() -> void:
-	MineState.listeners.erase(_on_mine_state)
+	pass
+
+
+## Section 1: a new connection.
+## Host: it is NOT trusted yet. It gets a one-time challenge and has AUTH_TIMEOUT seconds to answer with _hello (nothing is sent to it before that).
+## Guest: it is connected to the host, who sends the challenge; the picture is sent after _accepted.
+func _on_peer_joined(id: int) -> void:
+	_tune_peer(id)
+	if not multiplayer.is_server():
+		_kick_resync()
+		return
+	var ip := _peer_ip(id)
+	if _pw_locked(ip) or _conn_count(ip) > MAX_CONN_PER_IP:
+		_kick(id)
+		return
+	var nonce: String = Crypto.new().generate_random_bytes(16).hex_encode()
+	_auth_nonce[id] = nonce
+	_challenge.rpc_id(id, nonce)
+	_auth_watchdog(id)
+
+
+func _auth_watchdog(id: int) -> void:
+	await get_tree().create_timer(AUTH_TIMEOUT).timeout
+	if multiplayer.multiplayer_peer != null and multiplayer.is_server() and not _authed.has(id):
+		_auth_nonce.erase(id)
+		_kick(id)
+
+
+func _kick(id: int) -> void:
+	if multiplayer.multiplayer_peer != null and multiplayer.get_peers().has(id):
+		multiplayer.multiplayer_peer.disconnect_peer(id)
+
+
+@rpc("authority", "reliable")
+func _denied(reason: String) -> void:
+	leave()
+	join_failed.emit(reason)
+
+
+## Tells a peer why he is refused, then closes his connection.
+func _reject(id: int, reason: String) -> void:
+	_auth_nonce.erase(id)
+	_denied.rpc_id(id, reason)
+	await get_tree().create_timer(0.3).timeout
+	_kick(id)
+
+
+func _peer_ip(id: int) -> String:
+	var mp := multiplayer.multiplayer_peer as ENetMultiplayerPeer
+	if mp == null:
+		return ""
+	var pp: ENetPacketPeer = mp.get_peer(id)
+	return pp.get_remote_address() if pp != null else ""
+
+
+func _conn_count(ip: String) -> int:
+	var n := 0
+	for pid in multiplayer.get_peers():
+		if _peer_ip(int(pid)) == ip:
+			n += 1
+	return n
+
+
+func _pw_locked(ip: String) -> bool:
+	var e = _pw_fails.get(ip)
+	if e == null:
+		return false
+	if Time.get_ticks_msec() - int(e[1]) > PW_LOCK_MS:
+		_pw_fails.erase(ip)
+		return false
+	return int(e[0]) >= PW_MAX_FAILS
+
+
+func _pw_fail(ip: String) -> void:
+	if _pw_fails.size() > 256:
+		_pw_fails.clear()
+	var e: Array = _pw_fails.get(ip, [0, 0])
+	_pw_fails[ip] = [int(e[0]) + 1, Time.get_ticks_msec()]
+
+
+## My profile picture to one peer (host: after he is accepted; guest: after I am accepted).
+func _send_my_avatar(id: int) -> void:
+	PP.load_profile()
+	if PP.avatar_bytes.size() > 0 and PP.avatar_bytes.size() <= AVATAR_MAX_BYTES:
+		_avatar.rpc_id(id, PP.avatar_bytes)
 
 
 ## Section 7: the host left (or his connection died): everybody still in his room goes back to the main menu.
@@ -88,6 +166,9 @@ func host_room(room_name: String, password: String, map_path: String, max_player
 	_rdy.clear()
 	_fps_reset()
 	_dmg_acc.clear()
+	_pw_fails.clear()
+	_auth_nonce.clear()
+	_recent_left.clear()
 	_password = _pw_hash(password)
 	_room = {"name": room_name, "host": player_name, "map": map_path, "max": max_players, "locked": password != "", "port": _game_port, "v": NET_PROTOCOL}
 	in_room = true
@@ -100,7 +181,24 @@ func host_room(room_name: String, password: String, map_path: String, max_player
 
 
 func join_room(ip: String, password: String, player_name: String, port: int = GAME_PORT) -> void:
+	_join(ip, _pw_hash(password), player_name, port)
+
+
+## Section 4: go back into the room I was in (after a lost connection / another app). false = there is no earlier room.
+func rejoin_last() -> bool:
+	if _last_join.is_empty():
+		return false
+	_join(String(_last_join["ip"]), String(_last_join["pw"]), String(_last_join["name"]), int(_last_join["port"]))
+	return true
+
+
+func has_last_room() -> bool:
+	return not _last_join.is_empty()
+
+
+func _join(ip: String, pw_hash: String, player_name: String, port: int) -> void:
 	leave()
+	_last_join = {"ip": ip, "port": port, "name": player_name, "pw": pw_hash}
 	var peer := ENetMultiplayerPeer.new()
 	if peer.create_client(ip, port, 32) != OK:
 		_fail("تعذر الاتصال بالروم")
@@ -111,30 +209,11 @@ func join_room(ip: String, password: String, player_name: String, port: int = GA
 	_compress(peer)
 	multiplayer.multiplayer_peer = peer
 	_my_name = player_name
-	_pending_pw = _pw_hash(password)
-
-
-## مباراة ضد الروبوتات: ينشئ المدير (ينضم الروبوتات للجولات). يرجع false لو الماب بدون مربعات ظهور.
-func start_bot_match(level: int, mine: int = 4, enemy: int = 4) -> bool:
-	stop_bot_match()
-	bot_match = FpsBotMatchScript.new()
-	bot_match.name = "FpsBotMatch"
-	add_child(bot_match)
-	if not bool(bot_match.call("start", self, level, mine, enemy)):
-		stop_bot_match()
-		return false
-	return true
+	_pending_pw = pw_hash
 
 
 func _start_room_bots() -> void:
-	_stop_room_bots()
-	if room_bot_fill < 2:
-		return
-	room_bots = FpsBotMatchScript.new()
-	room_bots.name = "FpsRoomBots"
-	add_child(room_bots)
-	if not bool(room_bots.call("start_room", self, room_bot_level, room_bot_fill)):
-		_stop_room_bots()
+	pass
 
 
 func _stop_room_bots() -> void:
@@ -176,12 +255,17 @@ func leave() -> void:
 			lm.call("remove_player", rid)
 	_pics.clear()
 	_rl_stores.clear()
+	_hit_rate.clear()
+	_carhit_rate.clear()
+	_cvh_rate.clear()
+	_credit_ms.clear()
 	_world_resend.clear()
 	if _status != null:
 		_status.call("hide_info")
 	_hit_bucket.clear()
 	_shot_bucket.clear()
 	_react_bucket.clear()
+	_contact_bucket.clear()
 	_my_hit_out.clear()
 	_sent_meta = ""
 	_names.clear()
@@ -193,10 +277,10 @@ func leave() -> void:
 	for did in _drone_puppets.keys():
 		_free_drone_puppet(int(did))
 	_drone_sent = false
+	get_tree().call_group("moto_puppets", "queue_free")
 	_build_db.clear()
 	_build_nodes.clear()
 	_pending_build.clear()
-	_gear_flags.clear()
 	_vein_db.clear()
 	_pending_veins.clear()
 	for id in _avatars:
@@ -204,6 +288,15 @@ func leave() -> void:
 			_avatars[id].queue_free()
 	_avatars.clear()
 	_authed.clear()
+	_anim_tx.clear()
+	_anim_rx.clear()
+	_anim_last.clear()
+	_later_q.clear()
+	_cars_cache.clear()
+	_car_claim.clear()
+	_auth_nonce.clear()
+	_avatar_last.clear()
+	_disc_last.clear()
 	if multiplayer.multiplayer_peer != null:
 		multiplayer.multiplayer_peer.close()
 		multiplayer.multiplayer_peer = null
@@ -228,6 +321,13 @@ static func _pw_hash(pw: String) -> String:
 	if pw == "":
 		return ""
 	return ("rivalstreet-room|" + pw).sha256_text()
+
+
+## Challenge-response: proof = SHA-256(nonce | password hash). The nonce is random and used once, so a captured proof can not be replayed.
+static func _pw_proof(pw_hash: String, nonce: String) -> String:
+	if pw_hash == "":
+		return ""
+	return (nonce + "|" + pw_hash).sha256_text()
 
 
 ## Optional DTLS (encrypts all room traffic). Off by default: turn NET_DTLS on in NetBase.gd and test on devices first.
@@ -266,7 +366,7 @@ func _broadcast_targets() -> PackedStringArray:
 
 func _on_connected() -> void:
 	_tune_peer(1)
-	_hello.rpc_id(1, _pending_pw, _my_name, NET_PROTOCOL)
+	# the _hello is sent from _challenge(), when the host's one-time nonce arrives
 
 
 ## Shorter ENet timeouts (a player who lost his Wi-Fi is dropped in ~12 s instead of ~30 s) + a ping every 0.5 s (a fresher round-trip number).

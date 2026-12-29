@@ -7,9 +7,12 @@ func _die(dir: Vector3) -> void:
 	_cancel_getup()
 	_dead = true
 	hp = 0.0
+	DeathFlash.at(self, global_position)   # light white flash where a citizen dies
 	if not puppet:
 		NpcReward.pay(self, credit_peer, _head_kill)   # one kill = one reward (_dead guards the second call)
 	credit_peer = 0
+	if _car_launch and not puppet:
+		NpcWorld.report_danger(global_position, 22.0, false)   # run over: the people around see it and run from that spot
 	GameSfx.voice(self, "npc_death_f" if female else "npc_death_m")   # cuts a scream that is still playing
 	if _steps != null:
 		_steps.queue_free()
@@ -42,6 +45,9 @@ func _die(dir: Vector3) -> void:
 	speed = 0.0
 	died.emit(self)
 	_start_ragdoll(vel, impulse, thrown)
+	ActionGuard.verify(self, "npc_death", 0.8,
+		func() -> bool: return _ragdoll == null or _ragdoll.active,
+		func() -> void: _ragdoll.start(vel, impulse))
 
 
 ## Blood spray at the hit point (small one-shot burst, frees itself).
@@ -82,7 +88,7 @@ func _pool_after_death() -> void:
 	if not is_inside_tree() or _ragdoll == null:
 		return
 	var at: Vector3 = _ragdoll.hips_position()
-	BloodStains.add(get_tree().current_scene, Vector3(at.x, NpcPathData.ground_y + 0.02, at.z), Vector3.UP, 2.0, CORPSE_MAX + 20.0, false)
+	BloodStains.add(get_tree().current_scene, Vector3(at.x, NpcPathData.ground_at(at.x, at.z) + 0.02, at.z), Vector3.UP, 2.0, CORPSE_MAX + 20.0, false)
 
 
 ## Random clothes: the "top" and "bottom" surfaces of the model get a famous colour (the texture of these surfaces is neutral grey).
@@ -124,6 +130,12 @@ func _update_steps(delta: float) -> void:
 	_steps_t = 0.5
 	var cam: Camera3D = get_viewport().get_camera_3d() if is_inside_tree() else null
 	var near: bool = cam != null and not _dead and _lod != Lod.FAR and cam.global_position.distance_to(global_position) < STEP_HEAR_DIST
+	if near and _ragdoll == null and _skel != null and not _knocked and not _dead and RagdollController.take_warm_slot():
+		_ragdoll = RagdollController.new()   # built ahead of the first hit (one citizen per 350 ms city-wide), kept out of the tree
+		_ragdoll.allow_missing_child = true
+		_ragdoll.npc_mode = true
+		_ragdoll.idle_detached = true
+		_ragdoll.build(_skel, 1, 1 << 7)
 	if near and _steps == null and _skel != null:
 		var fc := FootstepController.new()
 		fc.name = "Footsteps"

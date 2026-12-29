@@ -8,6 +8,7 @@ import android.content.pm.PackageInfo;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
+import android.os.PowerManager;
 import android.provider.Settings;
 
 import androidx.core.content.ContextCompat;
@@ -186,6 +187,49 @@ public class RivalStreetUpdater extends GodotPlugin {
             getActivity().startActivity(i);
         } catch (Exception e) {
             // ignore
+        }
+    }
+
+    private float thermalHeadroom = -1f;
+    private long thermalHeadroomAt = 0L;
+
+    /**
+     * Thermal status of the phone (PowerManager.getCurrentThermalStatus, API 29+):
+     * 0 none, 1 light, 2 moderate, 3 severe, 4 critical, 5 emergency, 6 shutdown. -1 = not available.
+     */
+    @UsedByGodot
+    public int get_thermal_status() {
+        try {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return -1;
+            Context c = ctx();
+            if (c == null) return -1;
+            PowerManager pm = (PowerManager) c.getSystemService(Context.POWER_SERVICE);
+            return pm == null ? -1 : pm.getCurrentThermalStatus();
+        } catch (Throwable t) {
+            return -1;
+        }
+    }
+
+    /**
+     * Thermal headroom 10 s ahead (PowerManager.getThermalHeadroom, API 30+): 1.0 = the throttling threshold, below 1.0 = room left.
+     * -1 = not available. The real call is made at most once every 10 s (the last value is returned in between).
+     */
+    @UsedByGodot
+    public synchronized float get_thermal_headroom() {
+        try {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return -1f;
+            long now = android.os.SystemClock.elapsedRealtime();
+            if (thermalHeadroomAt != 0L && now - thermalHeadroomAt < 10000L) return thermalHeadroom;
+            Context c = ctx();
+            if (c == null) return -1f;
+            PowerManager pm = (PowerManager) c.getSystemService(Context.POWER_SERVICE);
+            if (pm == null) return -1f;
+            float h = pm.getThermalHeadroom(10);
+            thermalHeadroomAt = now;
+            thermalHeadroom = Float.isNaN(h) ? -1f : h;
+            return thermalHeadroom;
+        } catch (Throwable t) {
+            return -1f;
         }
     }
 

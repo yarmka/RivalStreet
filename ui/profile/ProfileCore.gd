@@ -137,3 +137,25 @@ func _header(panel: Panel, w: float, icon: Control, icon_cx: float, icon_size: f
 	icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_place(icon, icon_cx - icon_size * 0.5, 40 - icon_size * 0.5, icon_size, icon_size, false, panel)
 	_place(_lbl(text_value, 25, WHITE_SOFT), text_x, 20, 260, 40, false, panel)
+
+
+## Garage on/off. Off = scripts, animations, audio and both 3D viewports of the profile / garage stop completely (not just hidden).
+func set_active(on: bool) -> void:
+	process_mode = Node.PROCESS_MODE_INHERIT if on else Node.PROCESS_MODE_DISABLED
+	if _stage_vp != null and is_instance_valid(_stage_vp):
+		_stage_vp.render_target_update_mode = SubViewport.UPDATE_WHEN_VISIBLE if on else SubViewport.UPDATE_DISABLED
+	if not on and _avatar_vp != null and is_instance_valid(_avatar_vp):
+		_avatar_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
+
+
+## PERF: draws the (hidden) garage ONE time while the player is still on the main page, so the GPU compiles the garage shaders / pipelines and
+## allocates its shadow + render targets THEN, not on the frame the player first taps "garage" (that was the strong first-entry lag).
+## UPDATE_ONCE switches itself back to disabled after the draw. Skipped if the garage is already active (set_active(true) owns the mode then).
+func warm_render() -> void:
+	if _stage_vp == null or not is_instance_valid(_stage_vp) or process_mode != Node.PROCESS_MODE_DISABLED:
+		return
+	_stage_vp.render_target_update_mode = SubViewport.UPDATE_ONCE
+	await RenderingServer.frame_post_draw
+	if is_instance_valid(_stage_vp) and process_mode == Node.PROCESS_MODE_DISABLED:
+		_stage_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
+

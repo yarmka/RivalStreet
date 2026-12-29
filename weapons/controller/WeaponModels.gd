@@ -67,12 +67,15 @@ func _load_rifle(lib: AnimationLibrary) -> void:
 	files.append_array(EXTRA_CLIPS)
 	for f in files:
 		var a: Animation = AnimationCatalog._load_clip(ANIM_DIR % f, sp, "r_" + f)
+		if a == null and RIFLE_FALLBACK.has(f):
+			# الملف الأصلي غير موجود في المشروع: استخدم أقرب مقطع موجود بدلاً من إلغاء كل أنميشن السلاح
+			a = AnimationCatalog._load_clip(ANIM_DIR % RIFLE_FALLBACK[f], sp, "r_" + f)
 		if a == null:
 			push_warning("WeaponController: مقطع غير موجود/غير مستورد: " + f)
-			if not EXTRA_CLIPS.has(f):
-				_rifle.clear()
-				return
-			continue
+			if not REQUIRED_RIFLE_CLIPS.has(f):
+				continue   # اختياري: يبقى المقطع العادي لهذه الحالة
+			_rifle.clear()   # فقط المشي/الجري إجباريان
+			return
 		_rifle[f] = a
 	if _rifle.has("Rifle_Jump"):
 		for k in JUMP_AIR:

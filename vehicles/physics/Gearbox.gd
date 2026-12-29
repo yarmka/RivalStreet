@@ -25,16 +25,25 @@ var shift_t := 0.0                # s left of the gear change (the drive force d
 var shift_dur := SHIFT_UP_TIME
 var shift_depth := SHIFT_UP_DEPTH
 var _hold := 0.0
+var since_shift := 99.0           # s since the last gear change began
 
 
 func reset() -> void:
 	gear = 0
 	shift_t = 0.0
 	_hold = 0.0
+	since_shift = 99.0
 
 
 func top_speed() -> float:
 	return float(gear_top[clampi(gear, 0, gear_top.size() - 1)])
+
+
+## Smooth drive force around a gear change (1.0 = full): `cut` while the clutch is in, then it comes back over `ramp` seconds instead of jumping to full (no wheelspin / sideways tail on the re-engage).
+func drive_factor(cut: float, ramp: float) -> float:
+	if shift_t > 0.0:
+		return cut
+	return lerpf(cut, 1.0, smoothstep(0.0, ramp, since_shift - shift_dur))
 
 
 func shifting() -> bool:
@@ -51,6 +60,7 @@ func wheel_inertia() -> float:
 func update(delta: float, spd: float, gas: float) -> void:
 	spd = absf(spd)
 	_hold = maxf(_hold - delta, 0.0)
+	since_shift += delta
 	shift_t = maxf(shift_t - delta, 0.0)
 	if _hold > 0.0:
 		return
@@ -72,4 +82,5 @@ func _begin(up: bool) -> void:
 	shift_dur = shift_t
 	shift_depth = SHIFT_UP_DEPTH if up else SHIFT_DOWN_DEPTH
 	_hold = MIN_HOLD
+	since_shift = 0.0
 	shifted.emit(up)

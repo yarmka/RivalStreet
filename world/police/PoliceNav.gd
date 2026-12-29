@@ -8,7 +8,7 @@ extends RefCounted
 ##   follow(route, pos, lookahead, from_idx) -> {target, idx, left} pure-pursuit point on the route
 
 const INF_COST: float = 1.0e12
-const ROUTES_PER_FRAME: int = 2
+const ROUTES_PER_FRAME: int = 1
 static var _frame: int = -1
 static var _used: int = 0
 

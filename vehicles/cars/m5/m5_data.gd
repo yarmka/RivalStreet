@@ -14,21 +14,8 @@ const PROFILE := {
 	"foot_y": 0.44 * SIZE_MULT,
 	# 8-speed auto, twin-turbo V8, دفع رباعي (قيم تقريبية لسيدان 670 حصان، 1825 كجم، 305 كم/س)
 	"mass": 1825.0, "stiff": 1.1, "arb": 1.15, "lsd": 0.30, "brake_bias": 0.60, "aero_front": 0.42, "roll_f": 0.64, "roll_r": 0.72, "launch": 19560.0, "power": 492800.0, "max_speed": 85.7, "top_kmh": 305.0, "gear_top": [12.8, 20.0, 30.5, 37.2, 48.9, 64.0, 78.0, 100.0], "torque": [0.62, 0.22, 0.78, 0.2], "drag": 0.46, "downforce": 0.7, "crr": 0.013, "awd_always": true, "awd_front": 0.35, "grip_f": 1.5, "grip_r": 1.4, "soft_grip": 0.55, "soft_roll": 5.0, "brake": 5600.0,
-	"exh_x": 0.52 * SIZE_MULT, "exh_y": 0.33 * SIZE_MULT, "exh_z": 0.05, "exh_r": 0.055}
+	"exh_x": 0.657, "exh_x2": 0.545, "exh_y": 0.374, "model_exhaust": true, "exh_z": 0.10, "exh_r": 0.055}
 
-# كل القطع نودات حقيقية في الـ glb (بدون carve): أبواب 4، كبوت، شنطة (تنفتح من الأمام)، صدام أمامي/خلفي، مرايا
-const DAMAGE := {
-	"Driver_Door": {"kind": "door", "hole": true, "mass": 38.0, "anchors": [{"n": Vector3(0.5, 0.5, 0.5), "limit": 520.0}]},
-	"Passenger_Door": {"kind": "door", "hole": true, "mass": 38.0, "anchors": [{"n": Vector3(0.5, 0.5, 0.5), "limit": 520.0}]},
-	"Rear_Door_L": {"kind": "door", "hole": true, "mass": 34.0, "anchors": [{"n": Vector3(0.5, 0.5, 0.5), "limit": 520.0}]},
-	"Rear_Door_R": {"kind": "door", "hole": true, "mass": 34.0, "anchors": [{"n": Vector3(0.5, 0.5, 0.5), "limit": 520.0}]},
-	"Part_BumperF": {"kind": "bar", "shape": true, "dir_z": 1.0, "mass": 24.0, "anchors": [{"n": Vector3(1.0, 0.5, 0.5), "limit": 300.0}, {"n": Vector3(0.0, 0.5, 0.5), "limit": 300.0}]},
-	"Part_BumperR": {"kind": "bar", "shape": true, "dir_z": -1.0, "mass": 20.0, "anchors": [{"n": Vector3(1.0, 0.5, 0.5), "limit": 330.0}, {"n": Vector3(0.0, 0.5, 0.5), "limit": 330.0}]},
-	"Part_Hood": {"kind": "hood", "shape": true, "mass": 28.0, "anchors": [{"n": Vector3(0.5, 0.5, 1.0), "limit": 260.0}, {"n": Vector3(0.5, 0.5, 0.0), "limit": 480.0, "after": 0}]},
-	"Part_Trunk": {"kind": "hood", "flip": true, "mass": 22.0, "anchors": [{"n": Vector3(0.5, 0.5, 0.0), "limit": 260.0}, {"n": Vector3(0.5, 0.5, 1.0), "limit": 480.0, "after": 0}]},
-	"Part_MirrorL": {"kind": "single", "sign": 1.0, "mass": 2.0, "anchors": [{"n": Vector3(1.0, 0.3, 0.5), "limit": 140.0}]},
-	"Part_MirrorR": {"kind": "single", "sign": -1.0, "mass": 2.0, "anchors": [{"n": Vector3(0.0, 0.3, 0.5), "limit": 140.0}]},
-}
 
 const LOOK_MATS := {"body": ["Paint"], "rim": ["Wheel1A"], "caliper": ["CaliperColor"], "light": ["Lights"]}
 

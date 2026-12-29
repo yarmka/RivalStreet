@@ -12,6 +12,7 @@ const SEARCH_GROW: float = 2.0    # m per second
 var last_pos := Vector3.ZERO
 var last_vel := Vector3.ZERO
 var unseen: float = 0.0
+var hunt: bool = false   # after the player died while wanted: they keep tracking him wherever he respawns, until they get him
 
 
 func see(p: Vector3, v: Vector3) -> void:
@@ -25,7 +26,7 @@ func tick(delta: float) -> void:
 
 
 func known() -> bool:
-	return unseen < MEMORY_S
+	return hunt or unseen < MEMORY_S
 
 
 ## Where unit number `k` should go.

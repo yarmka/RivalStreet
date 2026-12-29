@@ -39,6 +39,19 @@ func _find_clip(candidates: Array) -> String:
 	return ""
 
 
+## True while the aiming-stance clips (player/AimStance.gd) drive the body: the ground locomotion states of the AnimationTree
+## (walk / strafe / turn clips) must NOT take the animation back, otherwise aiming works standing still and flips to the normal walk as soon as you move.
+func _aim_stance_owns(state_name: StringName) -> bool:
+	if not weapon_aim or not has_meta(&"_aim_stance"):
+		return false
+	var st = get_meta(&"_aim_stance")
+	if st == null or not bool(st.get("_on")):
+		return false
+	if String(state_name).contains("crouch") or state_name == &"sneak_walk":
+		return true   # crouch clips must not take the body back from the crouched aim clips
+	return state_name in [&"locomotion", &"strafe", &"turn_left", &"turn_180", &"run_turn_right", &"injured_walk"]
+
+
 func _play_clip(candidates: Array) -> float:
 	if _anim_tree == null or _anim_playback == null or _anim_player == null:
 		return 0.0
@@ -49,7 +62,9 @@ func _play_clip(candidates: Array) -> float:
 	if state_name == &"":
 		return 0.0
 	if state_name != _last_state:
-		var urgent: bool = state_name == &"jump" or state_name == &"run_jump" or state_name == &"land" or state_name == &"fall_loop" or state_name == &"roll" or state_name == &"mine" or SWIM_CLIP_STATES.has(String(state_name)) or MovementSystem.URGENT_STATES.has(String(state_name)) or MoveTransitions.URGENT_STATES.has(String(state_name)) or IdleTurnData.is_state(state_name)
+		if _aim_stance_owns(state_name):
+			return _anim_player.get_animation(clip_name).length
+		var urgent: bool = state_name == &"jump" or state_name == &"run_jump" or state_name == &"land" or state_name == &"fall_loop" or state_name == &"roll" or SWIM_CLIP_STATES.has(String(state_name)) or MovementSystem.URGENT_STATES.has(String(state_name)) or IdleTurnData.is_state(state_name)
 		if _state_hold > 0.0 and not urgent:
 			return _anim_player.get_animation(clip_name).length
 		_anim_tree.active = true
@@ -59,33 +74,6 @@ func _play_clip(candidates: Array) -> float:
 		_last_state = state_name
 		_state_hold = 0.18
 	return _anim_player.get_animation(clip_name).length
-
-
-## One pickaxe swing (clip "mine"). Returns the seconds it takes, 0 when it cannot start now (swimming, rolling, knocked, dead,
-## in a car, in the air, already swinging or the clip is missing). Called by world/maps/MineGear.gd.
-func play_mine_swing() -> float:
-	if _mine_t > 0.0 or _rolling or swimming or _knocked or _dead or car_busy or not is_on_floor():
-		return 0.0
-	if _last_state == &"mine" and _anim_playback != null:
-		_anim_playback.start(&"mine", true)   # a second swing right after the first: restart the clip
-	var clip_len: float = _play_clip(["mine"])
-	if clip_len <= 0.0:
-		return 0.0
-	var ts: float = clampf(clip_len / MINE_SWING_TIME, 0.5, 3.0)
-	_set_time_scale(&"mine", ts)
-	_mine_t = clip_len / ts
-	return _mine_t
-
-
-## Multiplayer: the remote player swung his pickaxe (LanNet._mine_swing): the same clip plays on his body here (a second swing restarts it).
-func puppet_mine_swing() -> void:
-	if not is_puppet or puppet_dead or puppet_fall_state != 0 or _anim_tree == null or _anim_playback == null:
-		return
-	if _last_state == &"mine":
-		_anim_playback.start(&"mine", true)
-	var clip_len: float = _play_clip(["mine"])
-	if clip_len > 0.0:
-		_set_time_scale(&"mine", clampf(clip_len / MINE_SWING_TIME, 0.5, 3.0))
 
 
 func _stop_animation() -> void:
@@ -118,8 +106,6 @@ func _update_animation(delta: float, _running: bool, _sprinting: bool) -> void:
 	if _anim_player == null or _anim_playback == null:
 		return
 	_state_hold = maxf(0.0, _state_hold - delta)
-	if _mine_t > 0.0:
-		return   # the pickaxe swing owns the animation
 	var on_floor_now := is_on_floor() or _ground_lock_frames > 0
 	var horizontal_velocity := Vector3(velocity.x, 0.0, velocity.z)
 	var horizontal_speed := horizontal_velocity.length()
@@ -138,7 +124,7 @@ func _update_animation(delta: float, _running: bool, _sprinting: bool) -> void:
 				return
 		# the fall pose starts only after the body has dropped FALL_ANIM_MIN_DROP metres from the highest point
 		if velocity.y < -0.15 and (_air_peak_y - global_position.y) >= FALL_ANIM_MIN_DROP:
-			_play_clip(["fall_loop"])
+			_play_clip(["idle"])   # neutral base; AirLandModifier poses the legs and arms
 		_was_on_floor = false
 		return
 
@@ -153,20 +139,9 @@ func _update_animation(delta: float, _running: bool, _sprinting: bool) -> void:
 			_start_landing_bend(_landing_intensity)
 		else:
 			_landing_intensity = 0.0
-		# Landing while running: keep the run going (the jump clip already ends on the touchdown step) instead of
-		# freezing into the standing landing clip. Only a hard fall interrupts a run.
-		var landing_on_the_move: bool = horizontal_speed > walk_speed * 0.6
-		if _last_fall_height >= LANDING_IGNORE_FALL and impact_speed > 1.0 and (not landing_on_the_move or _landing_intensity > 0.65):
-			var land_length := _play_clip(["land"])
-			if land_length > 0.0:
-				# Light landing: short and quick. Hard landing: deep and slow to recover.
-				var hold: float = lerpf(0.30, 0.62, _landing_intensity)
-				_set_time_scale(&"land", clampf(land_length / maxf(hold, 0.05), 1.0, 2.8))
-				_landing_timer = maxf(LANDING_MIN_HOLD, hold)
-				_was_on_floor = true
-				return
+		# the feet-first landing itself is AirLandModifier.gd
 
-	# new movement modules (MoveTransitions): a stop clip after a run owns the animation while it plays
+	# new movement modules: a module can own the animation this frame
 	if _mv_hub != null and _mv_hub.animation_step(delta):
 		_was_on_floor = true
 		return

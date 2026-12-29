@@ -14,7 +14,7 @@ const PRESET_CUSTOM: int = 5
 const DEFAULTS: Dictionary = {
 	# ---- graphics
 	"preset": 2,
-	"physics_hz": 60,       # physics steps per second (60 / 90 / 120): smoother tyres + crashes, costs CPU (weak phones keep 60)
+	"physics_hz": 45,       # world physics steps per second (30 / 45 / 60 / 90 / 120); police / traffic / NPC follow it at (hz - 20), see AiRate
 	"render_scale": 0.85,
 	"upscaler": 0,          # 0 bilinear, 1 FSR 1.0
 	"msaa": 0,              # 0 off, 1 2x, 2 4x, 3 8x
@@ -23,11 +23,9 @@ const DEFAULTS: Dictionary = {
 	"shadow_distance": 60.0,
 	"anisotropy": 2,        # 0 off, 1 2x, 2 4x, 3 8x, 4 16x
 	"mesh_detail": 1,       # 0 low .. 3 ultra
-	"view_distance": 250.0,
+	"view_distance": 20000.0,
 	"foliage": 0.8,         # how much of the forest (trees / grass / bushes) is drawn and how far: 0.3 .. 1.0 (the biggest GPU cost of the forest map)
 	"sky_fx": 2,            # 0 low, 1 medium, 2 high: sun rays / glint, building reflections on the car, clearcoat, morning mist, high clouds, embers, wake spray
-	"glow": true,
-	"glow_strength": 0.6,
 	"fog": true,           # a light haze over the distance (on by default)
 	"cinematic": 0.7,       # cinematic colour filter (0 = off): ui/CinematicFilter.gd
 	"debanding": true,
@@ -36,13 +34,14 @@ const DEFAULTS: Dictionary = {
 	"saturation": 1.1,
 	"vignette": 0.25,
 	"vsync": true,
-	"fps_limit": 120,       # 0 = unlimited
+	"fps_limit": 60,        # 0 = unlimited (60: steadier heat on Mali)
 	"show_fps": false,
 	"admin_kill_button": false,   # admin only: ui/AdminKillPanel.gd
 	"clean_fps": false,   # CleanFps: exact FPS from frame times only; every RenderingServer measurement / log census is OFF while it is on
 	"perf_log": false,   # PerfLogger: يسجّل آخر دقيقتين من الأداء لتحميلها كملف
 	"dynamic_res": false,
 	"dynamic_target_fps": 60,
+	"crash_guard": true,   # crash protection (boot/CrashGuard.gd): lowers the graphics by itself when the phone is short of memory / slow, raises big changes step by step, restores the last stable settings after a crash
 	# ---- audio
 	"vol_master": 1.0,
 	"vol_music": 0.8,
@@ -78,27 +77,27 @@ const DEFAULTS: Dictionary = {
 const PRESETS: Array[Dictionary] = [
 	{ # منخفض جداً: أدنى شي ممكن (دقة 40%، بدون ظلال ولا ضباب ولا توهج، غابة قليلة جداً، مسافة رؤية قصيرة)
 		"render_scale": 0.4, "upscaler": 1, "msaa": 0, "fxaa": false, "shadow_quality": 0, "shadow_distance": 20.0,
-		"anisotropy": 0, "sky_fx": 0, "mesh_detail": 0, "view_distance": 80.0, "foliage": 0.3, "glow": false, "fog": false, "debanding": false,
+		"anisotropy": 0, "sky_fx": 0, "mesh_detail": 0, "view_distance": 20000.0, "foliage": 0.3, "fog": false, "debanding": false,
 		"vignette": 0.0, "cinematic": 0.0, "dynamic_res": true,
 	},
 	{ # منخفض
 		"render_scale": 0.6, "upscaler": 1, "msaa": 0, "fxaa": false, "shadow_quality": 0, "shadow_distance": 30.0,
-		"anisotropy": 1, "sky_fx": 0, "mesh_detail": 0, "view_distance": 120.0, "foliage": 0.45, "glow": false, "fog": false, "debanding": false,
+		"anisotropy": 1, "sky_fx": 0, "mesh_detail": 0, "view_distance": 20000.0, "foliage": 0.45, "fog": false, "debanding": false,
 		"vignette": 0.0, "cinematic": 0.0, "dynamic_res": true,
 	},
 	{ # متوسط
 		"render_scale": 0.85, "upscaler": 1, "msaa": 0, "fxaa": true, "shadow_quality": 2, "shadow_distance": 60.0,
-		"anisotropy": 2, "sky_fx": 1, "mesh_detail": 1, "view_distance": 250.0, "foliage": 0.8, "glow": true, "glow_strength": 0.5, "fog": true,
+		"anisotropy": 2, "sky_fx": 1, "mesh_detail": 1, "view_distance": 20000.0, "foliage": 0.8, "fog": true,
 		"debanding": true, "vignette": 0.2, "cinematic": 0.6, "dynamic_res": false,
 	},
 	{ # عالي
 		"render_scale": 1.0, "upscaler": 0, "msaa": 2, "fxaa": true, "shadow_quality": 3, "shadow_distance": 110.0,
-		"anisotropy": 3, "sky_fx": 2, "mesh_detail": 2, "view_distance": 380.0, "foliage": 1.0, "glow": true, "glow_strength": 0.7, "fog": true,
+		"anisotropy": 3, "sky_fx": 2, "mesh_detail": 2, "view_distance": 20000.0, "foliage": 1.0, "fog": true,
 		"debanding": true, "vignette": 0.3, "cinematic": 0.75, "dynamic_res": false,
 	},
 	{ # ألترا (AAA)
 		"render_scale": 1.0, "upscaler": 0, "msaa": 3, "fxaa": true, "shadow_quality": 4, "shadow_distance": 180.0,
-		"anisotropy": 4, "sky_fx": 2, "mesh_detail": 3, "view_distance": 500.0, "foliage": 1.0, "glow": true, "glow_strength": 0.9, "fog": true,
+		"anisotropy": 4, "sky_fx": 2, "mesh_detail": 3, "view_distance": 20000.0, "foliage": 1.0, "fog": true,
 		"debanding": true, "vignette": 0.35, "cinematic": 0.85, "contrast": 1.1, "saturation": 1.15, "dynamic_res": false,
 	},
 ]
@@ -138,6 +137,8 @@ static func ensure_loaded() -> void:
 				data[key] = v
 			elif typeof(DEFAULTS[key]) == TYPE_FLOAT and typeof(v) == TYPE_INT:
 				data[key] = float(v)
+	data["clean_fps"] = false
+	data["perf_log"] = false
 	# the light distance haze is on by default now: switch it on once for settings saved before that change (it can be turned off again;
 	# the "low" preset keeps it off)
 	if not fog_migrated:
@@ -175,19 +176,31 @@ static func ensure_loaded() -> void:
 	if not cfg.has_section_key("meta", "phys30_v1") and is_weak_gpu():
 		data["physics_hz"] = 30
 		save_settings()
+	# one time (phys45_v1): the world physics now starts at 45 Hz (older saves had 60 / 120 and made 4 physics steps per slow frame).
+	if not cfg.has_section_key("meta", "phys45_v1"):
+		data["physics_hz"] = 45
+		save_settings()
+	# one time (phys30_v2): phys45_v1 runs after phys30_v1 and put weak phones back on 45 Hz. Still selectable in the settings.
+	if not cfg.has_section_key("meta", "phys30_v2") and is_weak_gpu():
+		data["physics_hz"] = 30
+		save_settings()
 	# one time (autotier_v3): the Mali-G57 log (Dec 2026) showed GPU 39-51 ms of a 71-91 ms frame at 370k triangles / 476 draw calls, i.e.
 	# geometry + shadows, not resolution (a smaller picture does not remove triangles). The own perf test already measured that the lowest
-	# mesh LOD saves ~15 ms. A weak GPU gets the cheap geometry settings once: lowest LOD, small shadows, no glow. All of them can be raised again.
+	# mesh LOD saves ~15 ms. A weak GPU gets the cheap geometry settings once: lowest LOD, small shadows. All of them can be raised again.
 	if not cfg.has_section_key("meta", "autotier_v3") and is_weak_gpu():
 		data["mesh_detail"] = 0
 		data["shadow_quality"] = mini(int(data["shadow_quality"]), 1)
 		data["shadow_distance"] = minf(float(data["shadow_distance"]), 35.0)
-		data["glow"] = false
+		data["preset"] = detect_preset()
+		save_settings()
+	# one time (view20k_v1): draw distance raised to 20 km
+	if not cfg.has_section_key("meta", "view20k_v1"):
+		data["view_distance"] = 20000.0
 		data["preset"] = detect_preset()
 		save_settings()
 	# the frame cap used to default to 60: raise it once to 120 (the player can still pick any other value)
 	if not fps_migrated:
-		data["fps_limit"] = 120
+		data["fps_limit"] = 60
 		save_settings()
 
 
@@ -223,6 +236,8 @@ static func _weak_gpu_uncached() -> bool:
 static func save_settings() -> void:
 	var cfg := ConfigFile.new()
 	for key in data.keys():
+		if key == "clean_fps" or key == "perf_log":   # old measuring flags: never persisted (the recording is a runtime state now)
+			continue
 		cfg.set_value("settings", key, data[key])
 	cfg.set_value("meta", "fog_on_v4", true)
 	cfg.set_value("meta", "fps120_v1", true)
@@ -231,6 +246,9 @@ static func save_settings() -> void:
 	cfg.set_value("meta", "dyntarget_v1", true)
 	cfg.set_value("meta", "phys30_v1", true)
 	cfg.set_value("meta", "autotier_v3", true)
+	cfg.set_value("meta", "phys45_v1", true)
+	cfg.set_value("meta", "phys30_v2", true)
+	cfg.set_value("meta", "view20k_v1", true)
 	cfg.save(PATH)
 
 
@@ -242,6 +260,16 @@ static func get_value(key: String) -> Variant:
 static func set_value(key: String, value: Variant) -> void:
 	ensure_loaded()
 	data[key] = value
+
+
+## Fixed bloom strength (the glow is no longer a setting, it is always on).
+const GLOW_STRENGTH := 1.0
+
+
+## The value that is really APPLIED for a setting: the saved value lowered by CrashGuard's emergency caps / settings ramp (boot/GuardCaps.gd).
+## The saved setting itself is never changed by the caps, so when the phone calms down the picture goes back to what the player chose.
+static func eff(key: String) -> Variant:
+	return GuardCaps.limit(key, get_value(key))
 
 
 static func reset_all() -> void:
@@ -327,15 +355,15 @@ static func find_first(tree: SceneTree, cls: String) -> Node:
 static func apply_viewport(vp: Viewport, include_scale: bool = true) -> void:
 	ensure_loaded()
 	if include_scale:
-		var scale: float = clampf(float(data["render_scale"]), 0.4, 1.0)
+		var scale: float = clampf(float(eff("render_scale")), 0.4, 1.0)
 		vp.scaling_3d_mode = upscale_mode_for(scale)
 		vp.scaling_3d_scale = scale
 	var msaa_modes: Array[int] = [Viewport.MSAA_DISABLED, Viewport.MSAA_2X, Viewport.MSAA_4X, Viewport.MSAA_8X]
-	vp.msaa_3d = msaa_modes[clampi(int(data["msaa"]), 0, 3)] as Viewport.MSAA
-	vp.screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA if bool(data["fxaa"]) else Viewport.SCREEN_SPACE_AA_DISABLED
+	vp.msaa_3d = msaa_modes[clampi(int(eff("msaa")), 0, 3)] as Viewport.MSAA
+	vp.screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA if bool(eff("fxaa")) else Viewport.SCREEN_SPACE_AA_DISABLED
 	var aniso: Array[int] = [0, 2, 4, 8, 16]
-	vp.anisotropic_filtering_level = _aniso_enum(aniso[clampi(int(data["anisotropy"]), 0, 4)])
-	vp.mesh_lod_threshold = MESH_LOD[clampi(int(data["mesh_detail"]), 0, 3)]
+	vp.anisotropic_filtering_level = _aniso_enum(aniso[clampi(int(eff("anisotropy")), 0, 4)])
+	vp.mesh_lod_threshold = MESH_LOD[clampi(int(eff("mesh_detail")), 0, 3)]
 	vp.use_debanding = bool(data["debanding"])
 
 
@@ -369,6 +397,8 @@ static var _vsync_sent: int = -1   # last V-Sync mode handed to the window: sett
 
 static func apply_graphics(tree: SceneTree) -> void:
 	ensure_loaded()
+	if GuardCaps.before_apply.is_valid():
+		GuardCaps.before_apply.call()   # CrashGuard: a big raise is cut into steps here (GuardCaps.ramp), and the caps are up to date
 	apply_viewport(tree.root, true)
 
 	# ---- frame rate
@@ -376,7 +406,7 @@ static func apply_graphics(tree: SceneTree) -> void:
 	if OS.get_name() == "Android":
 		# FIFO vsync snaps the frame rate to 60/30/20/15 (a 40 ms frame is shown as exactly 50 ms = "20 FPS"), which hides the real speed and
 		# breaks the dynamic resolution. MAILBOX shows the newest finished frame with no snapping (the driver falls back to FIFO if unsupported).
-		vmode = DisplayServer.VSYNC_MAILBOX if bool(data["vsync"]) else DisplayServer.VSYNC_DISABLED
+		vmode = DisplayServer.VSYNC_MAILBOX   # الجوال (Mali) ما يدعم VSYNC_DISABLED: نطلب MAILBOX دائماً فيختفي تحذير swap_chain_resize
 	else:
 		vmode = DisplayServer.VSYNC_ENABLED if bool(data["vsync"]) else DisplayServer.VSYNC_DISABLED
 	# Every settings change used to call this again; on the phone V-Sync "Disabled" is not available, so each call made the driver rebuild the swap
@@ -385,13 +415,14 @@ static func apply_graphics(tree: SceneTree) -> void:
 		_vsync_sent = vmode
 		DisplayServer.window_set_vsync_mode(vmode as DisplayServer.VSyncMode)
 	Engine.max_fps = int(data["fps_limit"])
-	var phz: int = clampi(int(data.get("physics_hz", 60)), 30, 120)   # physics rate: the car code uses delta everywhere, so any rate works
+	var phz: int = clampi(int(eff("physics_hz")), 30, 120)
 	if Engine.physics_ticks_per_second != phz:
 		Engine.physics_ticks_per_second = phz
-	Engine.max_physics_steps_per_frame = maxi(2, int(ceil(2.0 * float(phz) / 60.0)))   # a slow frame may run proportionally more steps before the game slows down
+	AiRate.set_world_hz(phz)   # police / traffic / citizens / bots: phz - 20 (45 -> 25, 60 -> 40, ...)
+	Engine.max_physics_steps_per_frame = 2   # 4 steps at 120 Hz was a death spiral on a slow frame (FrameGovernor._physics_guard handles the rest)
 
 	# ---- shadows (sun + global atlas / filter quality)
-	var q: int = clampi(int(data["shadow_quality"]), 0, 4)
+	var q: int = clampi(int(eff("shadow_quality")), 0, 4)
 	RenderingServer.directional_shadow_atlas_set_size(SHADOW_ATLAS[q], true)
 	tree.root.positional_shadow_atlas_size = SHADOW_ATLAS[q] / 2 if q > 0 else 1024
 	var soft: int = [0, 1, 3, 4, 5][q]
@@ -400,7 +431,7 @@ static func apply_graphics(tree: SceneTree) -> void:
 	for n in tree.root.find_children("*", "DirectionalLight3D", true, false):
 		var sun := n as DirectionalLight3D
 		sun.shadow_enabled = q > 0
-		sun.directional_shadow_max_distance = float(data["shadow_distance"])
+		sun.directional_shadow_max_distance = float(eff("shadow_distance"))
 		sun.shadow_blur = [1.0, 1.0, 1.4, 1.2, 1.0][q]
 		if q <= 1:
 			sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
@@ -413,11 +444,15 @@ static func apply_graphics(tree: SceneTree) -> void:
 	var we := find_first(tree, "WorldEnvironment") as WorldEnvironment
 	if we != null and we.environment != null:
 		var env: Environment = we.environment
-		env.glow_enabled = bool(data["glow"])
-		env.glow_intensity = float(data["glow_strength"])
-		env.glow_bloom = 0.04 * float(data["glow_strength"])
-		env.glow_hdr_threshold = 1.5 # only really bright things (sun, flashes) bloom: the sky must not wash out
-		env.fog_enabled = bool(data["fog"])
+		env.glow_enabled = true   # bloom is ALWAYS on (no setting, no crash-guard cap): lamps / sun / flashes need it
+		env.glow_intensity = GLOW_STRENGTH
+		env.glow_bloom = 0.04 * GLOW_STRENGTH
+		env.glow_hdr_threshold = 1.0 # lamps bloom too (the Mobile renderer clips at 2.0, so a threshold of 1.5 left them almost no glow)
+		env.glow_blend_mode = Environment.GLOW_BLEND_MODE_SCREEN
+		env.glow_hdr_scale = 2.0
+		for lv in 7:   # tight core + wide soft halo
+			env.set_glow_level(lv, [0.0, 0.8, 1.0, 0.7, 0.45, 0.0, 0.0][lv])
+		env.fog_enabled = bool(eff("fog"))
 		# the colour-adjustment pass is a full-screen pass (~3 ms measured on Mali-G57): on a weak GPU it only runs when the look
 		# really differs from neutral (the default 1.08 contrast / 1.02 saturation is not worth a pass there)
 		var adj_far: bool = absf(float(data["brightness"]) - 1.0) > 0.12 or absf(float(data["contrast"]) - 1.0) > 0.12 or absf(float(data["saturation"]) - 1.0) > 0.12
@@ -431,7 +466,9 @@ static func apply_graphics(tree: SceneTree) -> void:
 	if not players.is_empty():
 		var cam: Variant = players[0].get("camera")
 		if cam is Camera3D:
-			(cam as Camera3D).far = float(data["view_distance"])
+			(cam as Camera3D).far = float(eff("view_distance"))
+	if GuardCaps.after_apply.is_valid():
+		GuardCaps.after_apply.call()   # CrashGuard: remembers what is really applied now
 
 
 static func apply_controls(tree: SceneTree) -> void:

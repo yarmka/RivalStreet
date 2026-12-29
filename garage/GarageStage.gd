@@ -237,7 +237,7 @@ func _update_user_view(delta: float) -> void:
 # ───────────────────────────── البناء ─────────────────────────────
 
 func _load_garage() -> void:
-	var ps := load(garage_path) as PackedScene
+	var ps := ResourceTrace.load_res(garage_path) as PackedScene
 	if ps == null:
 		push_error("GarageStage: ما قدرت أحمّل الكراج: " + garage_path)
 		bounds = AABB(Vector3(-13, 0, -13), Vector3(26, 6, 26))
@@ -371,9 +371,7 @@ func _build_environment() -> void:
 		env.ambient_light_energy = 0.75
 		env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
 		env.tonemap_white = 6.0
-		env.glow_enabled = true
-		env.glow_intensity = 0.35
-		env.glow_bloom = 0.04
+		env.glow_enabled = false   # glow is a full-screen pass: too heavy for the phone in the garage (the lamp strips stay emissive)
 		env.fog_enabled = false
 		var we0 := WorldEnvironment.new()
 		we0.environment = env

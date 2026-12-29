@@ -19,10 +19,9 @@ const PLACE := {
 	"bmw": {"pos": Vector3(0.441, 1.027, 0.722), "w": 0.388, "hide": ["Dashboard_Material #775_0", "Dashboard_Material #1548_0"]},
 	"challenger": {"pos": Vector3(0.422, 1.074, 0.744), "w": 0.387, "hide": ["Dashboard_b7ea16", "Dashboard_b66490"]},
 	"supra": {"pos": Vector3(0.419, 0.912, 0.170), "w": 0.367, "hide": []},
-	"camry": {"pos": Vector3(0.437, 1.003, 0.723), "w": 0.400, "hide": []},
 	"nissan": {"pos": Vector3(0.403, 1.216, 0.989), "w": 0.335, "hide": []},
 	"audi": {"pos": Vector3(0.426, 1.016, 0.735), "w": 0.351, "hide": []},
-	"m5": {"pos": Vector3(0.395, 0.935, 0.66), "w": 0.36, "pitch": 28.0, "hide": ["Old_Cluster"]},
+	"m5": {"pos": Vector3(0.442, 1.036, 0.566), "w": 0.403, "pitch": 28.0, "hide": ["Old_Cluster"]},
 	"landcruiser": {"pos": Vector3(0.482, 1.445, 0.672), "w": 0.320, "hide": ["polySurface458_Screens_0", "polySurface943_Screens_0", "polySurface944_Screens_0"]},
 	"matv": {"pos": Vector3(0.560, 1.520, 1.227), "w": 0.351, "hide": []},
 }
@@ -33,7 +32,7 @@ const PLACE := {
 static func attach(car: Node3D, model: Node3D, car_id: String) -> Node3D:
 	if car == null or not PLACE.has(car_id):
 		return null
-	var scene := load(DASH_SCENE) as PackedScene
+	var scene := ResourceTrace.load_res(DASH_SCENE) as PackedScene
 	if scene == null:
 		push_warning("CarDashboard: model not found: " + DASH_SCENE)
 		return null

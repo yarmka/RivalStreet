@@ -5,7 +5,7 @@ extends "res://vehicles/drone/DroneTracking.gd"
 func _make_loop(path: String) -> AudioStream:
 	if not ResourceLoader.exists(path):
 		return null
-	var st := load(path) as AudioStream
+	var st := ResourceTrace.load_res(path) as AudioStream
 	if st is AudioStreamOggVorbis:
 		(st as AudioStreamOggVorbis).loop = true
 	return st

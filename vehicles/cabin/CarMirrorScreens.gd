@@ -6,6 +6,7 @@ extends Node
 ##
 ## الاستخدام (CarSetup): CarMirrorScreens.attach(self, CarMirrors.resolve(self, _model, car_id), CarMirrorCams.eye_for(_prof))
 
+const LoadConfig = preload("res://boot/LoadConfig.gd")
 const SHADER := preload("res://vehicles/cabin/mirror_glass.gdshader")
 const POLL := 0.25         # ث: كل كم نفحص هل اللاعب سايق السيارة
 const LIVE_DELAY := 0.12   # ث: ننتظر أول صورة من الكاميرا قبل ما نظهرها (ما نطلع شاشة سودا)
@@ -27,6 +28,7 @@ var _t := 0.0
 var _delay := 0.0
 var _look_t := 0.0
 var _items: Array = []   # {id, node: Node3D (الشاشة), w: عرض الزجاج}
+var _mirrors: Array = []
 var _eye := Vector3(0.4, 1.2, 0.0)   # driver's eye in car space
 var _inside := false                 # camera is in the cabin (mirrors may render)
 
@@ -44,9 +46,25 @@ static func attach(p_car: Node3D, mirrors: Array, eye: Vector3) -> CarMirrorScre
 func setup(p_car: Node3D, mirrors: Array, eye: Vector3) -> void:
 	car = p_car
 	_eye = eye
-	cams = CarMirrorCams.attach(car, mirrors, eye)
+	_mirrors = mirrors
+	# LOAD: الـ SubViewports (كاميرات المرايا) كانت تنبني لكل سيارة (4-5 ثواني للسيارة الوحدة) مع إن المرايا الحية بس على ULTRA وبس للسيارة اللي تُسوَّق.
+	# الحين تنبني أول ما تنقاد السيارة على ULTRA (_ensure_cams).
+	if not LoadConfig.fast():
+		cams = CarMirrorCams.attach(car, mirrors, eye)
 	for m in mirrors:
 		_add_screen(m)
+
+
+func _ensure_cams() -> void:
+	if cams != null or _mirrors.is_empty() or not is_instance_valid(car):
+		return
+	if int(GS.get_value("preset")) != ULTRA_PRESET:
+		return
+	cams = CarMirrorCams.attach(car, _mirrors, _eye)
+	for i in _items.size():
+		var id := String(_items[i]["id"])
+		if cams.textures.has(id):
+			(_mats[i] as ShaderMaterial).set_shader_parameter("mirror_tex", cams.textures[id])
 
 
 func _add_screen(m: Dictionary) -> void:
@@ -94,6 +112,11 @@ func _process(delta: float) -> void:
 		return
 	_t = 0.0
 	var want: bool = int(car.get("state")) == SEATED and bool(car.get("_drive")) and not bool(car.get("_remote")) and car.is_visible_in_tree()
+	if want and cams == null:
+		_ensure_cams()   # أول مرة تنقاد على ULTRA: نبني كاميرات المرايا الحين
+		if cams != null and _on:
+			cams.set_active(true)
+			_update_looking()
 	if want == _on:
 		return
 	_on = want

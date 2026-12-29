@@ -15,11 +15,9 @@ const PROFILE := {
 	"plate_rear": Vector3(0.0, 0.95, -2.785),   # the glb has no LicensePlate_* node: rear plate on the flat rear face (z ~-2.77, y 0.9-1.5). ESTIMATED, confirm in the garage
 	"make_wheel": true, "sw_tilt": 25.0,   # the glb has NO steering wheel: _make_steering_wheel() builds one at "wheel"
 	# gearbox + engine: 6-speed auto (Allison), 6.6 diesel. gear_top = speed (m/s) at the rev limit in each gear, torque = [idle, rises-until, flat-until, drop-at-redline] (share of peak torque / of the rev range)
-	"mass": 12500.0, "stiff": 0.7, "arb": 0.6, "lsd": 0.0, "brake_bias": 0.55, "aero_front": 0.5, "roll_f": 0.8, "roll_r": 0.85, "launch": 15000.0, "power": 272100.0, "max_speed": 29.5, "top_kmh": 105.0, "gear_top": [6.0, 11.1, 14.8, 21.1, 28.5, 33.0], "torque": [0.6, 0.22, 0.55, 0.5], "drag": 2.7, "downforce": 0.2, "crr": 0.022, "awd_always": true, "awd_front": 0.50, "grip_f": 1.1, "grip_r": 1.1, "soft_grip": 0.9, "soft_roll": 3.0, "brake": 18750.0, "reverse": 26000.0, "spring_len": 0.55, "com_y": 0.75 * SIZE_MULT,   # M-ATV MRAP: 12500 kg, 370 hp, 105 km/h (real values; max_speed = speed limiter in m/s (top_kmh x 1.012), top_kmh = real top speed)
+	"mass": 12500.0, "stiff": 0.7, "arb": 0.6, "lsd": 0.0, "brake_bias": 0.55, "aero_front": 0.5, "roll_f": 0.8, "roll_r": 0.85, "launch": 38000.0, "power": 560000.0, "max_speed": 41.0, "top_kmh": 145.0, "gear_top": [8.0, 14.8, 20.0, 28.5, 38.5, 45.0], "torque": [0.6, 0.22, 0.55, 0.5], "drag": 2.7, "downforce": 0.2, "crr": 0.022, "awd_always": true, "awd_front": 0.50, "grip_f": 1.1, "grip_r": 1.1, "soft_grip": 0.9, "soft_roll": 3.0, "brake": 18750.0, "reverse": 26000.0, "spring_len": 0.55, "com_y": 0.75 * SIZE_MULT,   # M-ATV MRAP: 12500 kg, 370 hp, 105 km/h (real values; max_speed = speed limiter in m/s (top_kmh x 1.012), top_kmh = real top speed)
 	"cam_dh": 1.2, "foot_y": 0.62 * SIZE_MULT, "eye": Vector3(0.50, 1.60, 0.30)}
 
-# the M-ATV: only HP
-const DAMAGE := {}
 
 const LOOK_MATS := {"body": ["Paint"], "rim": ["Rim"]}
 

@@ -11,7 +11,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		elif key_event.physical_keycode == KEY_F3:
 			respawn()
 	if _intro_active:   # the cinematic: any tap / click / key skips it (after 0.8 s)
-		if _intro_playing and not FpsMode.active and Time.get_ticks_msec() >= _intro_skip_at:
+		if _intro_playing and not false and Time.get_ticks_msec() >= _intro_skip_at:
 			if (event is InputEventScreenTouch and event.pressed) or (event is InputEventMouseButton and event.pressed) \
 					or (event is InputEventKey and event.pressed and not event.echo):
 				_intro_skip = true
@@ -111,7 +111,7 @@ func _show_camera_mode_name(text: String) -> void:
 
 
 func _setup_camera_blur() -> void:
-	var shader := load("res://ui/camera_transition_blur.gdshader") as Shader
+	var shader := ResourceTrace.load_res("res://ui/camera_transition_blur.gdshader") as Shader
 	if shader == null:
 		push_warning("Camera transition shader could not be loaded.")
 		return

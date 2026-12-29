@@ -10,6 +10,10 @@ func _hello(pw: String, pname: String, proto: int = 0) -> void:
 	pass
 
 
+func _challenge(nonce: String) -> void:
+	pass
+
+
 func _fps_reset() -> void:
 	pass
 
@@ -34,7 +38,7 @@ func _heli_pos_for(id: int, pos: Vector3) -> Vector3:
 	return Vector3.ZERO
 
 
-func _later(id: int, f: Callable) -> void:
+func _later(id: int, f: Callable, ts: float = -1.0) -> void:
 	pass
 
 
@@ -63,10 +67,6 @@ func _world_set(d: Dictionary) -> void:
 
 
 func _b_snapshot(db: Dictionary) -> void:
-	pass
-
-
-func _on_mine_state(id: String) -> void:
 	pass
 
 

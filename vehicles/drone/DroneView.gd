@@ -43,7 +43,6 @@ var _from_xf := Transform3D.IDENTITY
 var _from_fov := 75.0
 var _to_fov := 75.0
 var _lift := 6.0
-var _saved_locked := false
 var _tc_was_visible := true
 var _drone_lost := false      # the drone exploded: only the player is needed to finish
 var _death_mode := false      # the pilot died inside the drone
@@ -51,6 +50,7 @@ var _dead_seen := false       # the player was dead during this session: if he i
 var _last_xf := Transform3D.IDENTITY   # last picture of the drone camera
 var _last_fov := 100.0
 var _jam := 0.0
+const LITE_JAM_AT_SPEED := 0.0   # 0 = no video noise when flying fast (was 0.14)
 var _lite_jam := 0.0   # 0..0.14: light video noise at speed (ACTIVE phase only)
 var _flash := 0.0
 var _hold_t := 0.0
@@ -114,7 +114,7 @@ func enter(d: FpvDrone) -> void:
 	if phase != Phase.IDLE or d == null or not is_instance_valid(d) or not d.is_hovering():
 		return
 	var p := get_tree().get_first_node_in_group("player") as CharacterPlayer
-	if p == null or p.is_dead() or p.car_busy or p.camera == null:
+	if p == null or p.is_dead() or p.is_down() or p.car_busy or p.camera == null:
 		return
 	drone = d
 	_player = p
@@ -127,8 +127,7 @@ func enter(d: FpvDrone) -> void:
 	_jam = 0.0
 	_tc = get_tree().get_first_node_in_group("touch_controls") as TouchControls
 	# the player stands still and unarmed while the drone flies
-	_saved_locked = p.controls_locked
-	p.controls_locked = true
+	p.set_lock(&"drone", true)
 	var wc: Node = p.get_node_or_null("Weapons")
 	if wc != null and bool(wc.get("equipped")):
 		wc.call("unequip")
@@ -167,7 +166,7 @@ func _begin_swoop(from_xf: Transform3D, from_fov: float, to_fov: float, dur: flo
 		_tcam = Camera3D.new()
 		_tcam.name = "DroneSwoopCamera"
 		_tcam.near = 0.08
-		_tcam.far = 2000.0
+		_tcam.far = 20000.0
 		add_child(_tcam)
 	_tcam.global_transform = from_xf
 	_tcam.fov = from_fov
@@ -301,8 +300,7 @@ func _restore_player() -> void:
 	if _player != null and is_instance_valid(_player):
 		if _player.camera != null:
 			_player.camera.make_current()
-		if not _saved_locked and not _player.car_busy and not _player.is_dead() and not bool(_player.get("_knocked")):
-			_player.controls_locked = false
+		_player.set_lock(&"drone", false)
 	if _tc != null and is_instance_valid(_tc):
 		_tc.set_drone_mode(false)
 		_tc.visible = _tc_was_visible
@@ -347,7 +345,8 @@ func _tick_active() -> void:
 	_last_fov = drone.cam.fov
 	# a light bit of video-link noise when flying close to full speed (not during the attack run, which has its own look)
 	var fast := smoothstep(0.72, 1.0, drone.vel.length() / FpvDrone.MAX_SPEED) if not drone.strike_active else 0.0
-	_lite_jam = lerpf(_lite_jam, fast * 0.14, 0.12)
+	_lite_jam = 0.0   # the speed noise is OFF: at 250 km/h it looked like a glitch. Set LITE_JAM_AT_SPEED > 0 to bring it back
+	fast = 0.0
 	if _lite_jam > 0.005 or fast > 0.0:
 		_set_jam(_lite_jam)
 	var yaw := 0.0
@@ -539,7 +538,7 @@ func _ensure_fx() -> void:
 	_fx_layer.name = "DroneViewFx"
 	_fx_layer.layer = 8
 	add_child(_fx_layer)
-	var shader := load(BLUR_SHADER) as Shader
+	var shader := ResourceTrace.load_res(BLUR_SHADER) as Shader
 	_blur_rect = ColorRect.new()
 	_blur_rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_blur_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -551,7 +550,7 @@ func _ensure_fx() -> void:
 		_blur_rect.material = _blur_mat
 	_blur_rect.visible = false
 	_fx_layer.add_child(_blur_rect)
-	var jam_shader := load(JAM_SHADER) as Shader
+	var jam_shader := ResourceTrace.load_res(JAM_SHADER) as Shader
 	_jam_rect = ColorRect.new()
 	_jam_rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_jam_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE

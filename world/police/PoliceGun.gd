@@ -7,6 +7,7 @@ const HeliBullet = preload("res://weapons/HeliBullet.gd")
 const HeliGun = preload("res://vehicles/helicopter/HeliGun.gd")
 const Rocket = preload("res://weapons/Rocket.gd")
 const BulletFx = preload("res://weapons/BulletFx.gd")
+const WeaponSfx = preload("res://ui/WeaponSfx.gd")
 
 
 ## The player's own bodies (capsule, his car). Police sight / shooting rays must ignore them: a ray that ends on the player
@@ -74,7 +75,7 @@ static func hit_player(pl: Node3D, from: Vector3, aim: Vector3, dmg: float, zone
 		var cgl = col.get_meta("car_glass")
 		if cgl != null and is_instance_valid(cgl):
 			cgl.call("bullet_hit", pos, dir, "pistol", false)   # a pane that is hit cracks, the next rounds shatter it
-	BulletFx.impact(root, pos, -dir, col)
+	BulletFx.impact(root, pos, -dir, col, dir)
 	return false
 
 
@@ -87,10 +88,9 @@ static func mg(root: Node, pl: Node3D, from: Vector3, at: Vector3, chance: float
 	var sdir: Vector3 = dir
 	if not hit:
 		sdir = (dir + Vector3(randf_range(-0.09, 0.09), randf_range(-0.05, 0.07), randf_range(-0.09, 0.09))).normalized()
-	var b := HeliBullet.new()
-	b.setup(from, sdir, [], false, 0)
-	root.add_child(b)
+	HeliBullet.spawn(root, from, sdir, [], false, 0)
 	HeliGun.flash(root, from, sdir)
+	WeaponSfx.whiz(root, from, from + sdir * 400.0)   # the round passes the player's head
 	if hit and pl != null and is_instance_valid(pl):
 		if hit_player(pl, from, at, dmg, "chest"):
 			var w := WantedSystem.of(pl)

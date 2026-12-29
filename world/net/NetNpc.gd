@@ -106,6 +106,8 @@ func _npc_hit(net_id: int, zone: String, dmg: float, dir: Vector3, pos: Vector3)
 	_hit_rate[id] = r
 	if int(r[1]) > NPC_HIT_RATE or dmg <= 0.0 or dmg > NPC_HIT_MAX_DMG or not is_finite(dmg):
 		return
+	if dmg > NPC_HEAVY_DMG and not _rl_ok("npcheavy", id, 3.0, 12.0):
+		return   # section 2: heavy hits (explosion / car / sniper) are limited separately: a modified client can not wipe the citizens with 40 x 1000 per second
 	var m := _npc_mgr()
 	if m == null:
 		return

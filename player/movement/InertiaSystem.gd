@@ -36,10 +36,6 @@ func stopping_distance(speed: float = -1.0) -> float:
 	if speed <= 0.01:
 		return 0.0
 	var brake: float = _limits(speed).y
-	if T.STOP_ENABLED and speed >= T.STOP_MIN_SPEED and _stop_clip_exists():
-		# MoveTransitions: v(t) = v0 (1 - t/T)^c, so the distance is v0 * T / (c + 1)
-		var len_t: float = lerpf(T.STOP_TIME_MIN, T.STOP_TIME_MAX, clampf(speed / maxf(float(_p.get("sprint_speed")), 0.01), 0.0, 1.0))
-		return speed * len_t / (T.STOP_CURVE + 1.0)
 	return speed * speed / (2.0 * maxf(brake, 0.1))
 
 
@@ -135,10 +131,6 @@ func _band(speed: float, walk: float, run: float, sprint: float, v_walk: float, 
 ## 1 at no burden, (1 - loss) at full burden.
 func _burden_scale(loss: float) -> float:
 	return 1.0 - loss * burden()
-
-
-func _stop_clip_exists() -> bool:
-	return not String(_p.call("_find_clip", ["run_stop"])).is_empty()
 
 
 func _busy() -> bool:

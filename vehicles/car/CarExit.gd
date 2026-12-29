@@ -91,12 +91,13 @@ func _finish_exit(p: CharacterPlayer) -> void:
 		p.visual_root.global_position += vis_off
 		var vtw := p.visual_root.create_tween()
 		vtw.tween_property(p.visual_root, "position", vis_local, 0.3).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
-	_cin_start(p, 3, 1.1, _cin_last)   # the camera swings back behind the player
-	p.controls_locked = true            # no walking / looking until the swing back is over (_cin_end gives the control back)
-	_cin_locked_player = true
+	_cam_ignore_car(p, false)
+	if _cin == 0:   # the glide to the player camera (started with the exit) is already over: just make sure the player camera is in charge
+		_cin_end(p, true)
 
 
 func _abort(p: CharacterPlayer) -> void:
+	_cam_ignore_car(p, false)
 	_cin_end(p, true)
 	_set_prompt(false)
 	_stop_driving()

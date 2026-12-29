@@ -1,0 +1,19 @@
+# حي الوسط: v facing : u مركز البلوك @ المباني بالترتيب  (الإحداثيات على زاوية 32 درجة)
+-7178 S : 2333@Cd, 2390@Rs+Cd, 2582@Hs+Pa+Lq+Pw, 2673@Pa+Lq+Ld, 2739@Gs, 2806@Cl+b6, 2873@Hs+Pw, 2928@Rs+b4, 2979@Cd, 3029@b6+b4, 3096@Pw+Rs+Hs+b6, 3172@Rs+Cd, 3229@Cd, 3281@Gs, 3360@Hs+Pa+Lq+Pw, 3452@Hs+b4+Pw
+-7131 N : 2162@Hs+Pa+b4+Lq+Pw, 2330@b6+b4, 2387@Pa+Lq, 2441@Cd, 2496@Hs+Pw, 2579@Hs+Pa+Lq+Pw, 2670@Cl+b6, 2736@Cl, 2803@Pa+Lq+Ld, 2870@Rs+Cd, 2925@Cd, 2977@Rs+b4, 3026@Rs+b4, 3093@Hs+Pa+Lq+Pw, 3169@Hs+Pw, 3227@b6+b4, 3278@Cd, 3331@Rs+b4, 3383@Cd, 3449@Hs+b4+Pw
+-7084 S : 1815@Gs, 1976@Cd, 2052@Hs+Pa+Lq+Pw, 2159@Pw+Rs+Hs+b6, 2258@Pa+Lq+Ld, 2327@Cd, 2384@Rs+Cd, 2439@b6+b4, 2493@Pa+Lq, 2576@Hs+Pa+b4+Lq+Pw, 2800@Hs+b4+Pw, 2867@Hs+Pw, 2922@Rs+b4, 2974@Cd, 3024@Cd, 3090@Cl+b6, 3166@Pa+Lq, 3251@Hs+Pa+Lq+Pw, 3328@b6+b4, 3380@Cd, 3446@Pa+Lq+Ld
+-7042 N : 1812@Cd, 1866@b6+b4, 1921@Gs, 1973@Rs+b4, 2049@Hs+Pa+b4+Lq+Pw, 2157@Hs+Pa+Lq+Pw, 2255@Cl+b6, 2325@Rs+b4, 2381@Hs+Pw, 2436@Cd, 2491@Rs+Cd, 2574@Pw+Rs+Hs+b6, 2797@Pa+Lq+Ld, 2865@Cl, 2920@b6+b4, 2971@Rs+b4, 3021@Cd, 3087@Hs+b4+Pw, 3164@Rs+Cd, 3249@Hs+Pa+b4+Lq+Pw, 3326@Cd, 3378@Rs+b4, 3444@Cl+b6
+-6970 S : 2045@Pw+Rs+Hs+b6, 2153@Hs+Pa+b4+Lq+Pw, 2251@Hs+b4+Pw, 2320@Cd, 2377@Pa+Lq, 2462@Hs+Pa+Lq+Pw, 2570@Hs+Pa+b4+Lq+Pw, 2793@Cl+b6, 2861@Hs+Pw, 2942@Pw+Rs+Hs+b6, 3017@b6+b4, 3083@Pa+Lq+Ld, 3159@Pa+Lq, 3217@Cd, 3269@Gs, 3322@Rs+b4, 3373@b6+b4, 3440@Hs+b4+Pw
+-6914 N : 1966@Cd, 2042@Hs+Pa+Lq+Pw, 2149@Pw+Rs+Hs+b6, 2248@Pa+Lq+Ld, 2317@b6+b4, 2374@Rs+Cd, 2459@Hs+Pa+b4+Lq+Pw, 2566@Hs+Pa+Lq+Pw, 2790@Hs+b4+Pw, 2857@Pa+Lq, 2936@Hs+Pa+Lq+Pw, 3013@Rs+b4, 3081@Hs+Pw, 3156@Rs+Cd, 3214@b6+b4, 3265@Cd, 3345@Pw+Rs+Hs+b6, 3436@Cl+b6
+-6856 S : 1962@Rs+b4, 2314@Cd, 2370@Hs+Pw, 2786@Pa+Lq+Ld, 2852@Gs, 2932@Hs+Pa+Lq+Pw, 3010@b6+b4, 3078@Pa+Lq, 3143@Cd, 3210@Rs+b4, 3258@Cd, 3340@Pw+Rs+Hs+b6, 3430@Hs+b4+Pw
+-6813 N : 2485@Hs+Pa+Lq+Pw, 2928@Pw+Rs+Hs+b6, 3011@Rs+Cd, 3075@Hs+Pw, 3136@Gs, 3189@Cd, 3247@Pa+Lq, 3334@Hs+Pa+b4+Lq+Pw, 3427@Cl+b6
+-6737 S : 2481@Pw+Rs+Hs+b6, 2923@Hs+Pa+Lq+Pw, 3006@Pa+Lq, 3071@Rs+Cd, 3131@Cl, 3185@b6+b4, 3243@Hs+Pw, 3329@Hs+Pa+Lq+Pw, 3422@Pa+Lq+Ld
+-6695 N : 2181@Hs+Pa+b4+Lq+Pw, 2269@Rs+Cd, 2478@Hs+Pa+Lq+Pw, 2585@Pw+Rs+Hs+b6, 2670@Hs+Pw, 2921@Hs+Pa+Lq+Pw, 3004@Hs+Pw, 3068@Pa+Lq, 3129@Gs, 3182@Cd, 3240@Rs+Cd, 3327@Pw+Rs+Hs+b6, 3420@Cl+b6
+-6623 S : 2177@Hs+Pa+Lq+Pw, 2265@Pa+Lq, 2580@Hs+Pa+b4+Lq+Pw, 2665@Rs+Cd, 2754@Hs+Pa+b4+Lq+Pw, 2839@Cd, 2916@Pw+Rs+Hs+b6, 2999@Rs+Cd, 3064@Hs+Pw, 3124@Cl, 3178@b6+b4, 3236@Pa+Lq, 3323@Hs+Pa+Lq+Pw, 3415@Pa+Lq+Ld, 3502@Hs+Pa+Lq+Pw, 3717@Pw+Rs+Hs+b6
+-6566 N : 2174@Pw+Rs+Hs+b6, 2262@Hs+Pw, 2662@Pa+Lq, 2751@Hs+Pa+Lq+Pw, 2836@b6+b4, 2913@Hs+Pa+Lq+Pw, 2996@Pa+Lq, 3060@Rs+Cd, 3121@Gs, 3175@Cd, 3232@Hs+Pw, 3319@Pw+Rs+Hs+b6, 3585@Hs+b4+Pw, 3645@Cd, 3714@Pa+Rs+Hs
+-6509 S : 2586@Pa+Lq+Ld, 2659@Hs+Pw, 2748@Pw+Rs+Hs+b6, 2833@Cd, 2910@Hs+Pa+Lq+Pw, 2993@Rs+Cd, 3057@Pa+Lq, 3118@Cl, 3171@b6+b4, 3229@Rs+Cd, 3316@Hs+Pa+b4+Lq+Pw, 3581@Cl+b6, 3642@Rs+b4, 3710@Hs+b4+Pw
+-6431 N : 2579@Pw+Rs+Hs, 2654@Rs+Cd, 2743@Hs+Pa+b4+Lq+Pw, 2828@b6+b4, 2905@Pw+Rs+Hs+b6, 2988@Hs+Pw, 3052@Rs+Cd, 3113@Gs, 3167@Cd, 3224@Pa+Lq, 3311@Hs+Pa+Lq+Pw, 3577@Pa+Lq+Ld, 3637@Cd, 3706@Pa+Rs+Hs
+-6389 S : 2575@Pa+Rs+Hs, 2651@Pa+Lq, 2740@Hs+Pa+Lq+Pw, 2825@Cd, 2903@Hs+Pa+Lq+Pw, 2986@Rs+Cd, 3309@Pw+Rs+Hs+b6, 3700@Pa+Lq+Ld, 3771@Rs+b4, 3847@Hs+Pa+b4+Lq+Pw
+-6312 N : 2568@Pw+Rs+Hs+b6, 2647@Hs+Pw, 2736@Hs+Pa+b4+Lq+Pw, 2821@b6+b4, 2898@Hs+Pa+Lq+Pw, 2981@Pa+Lq, 3045@Rs+Cd, 3106@Cl, 3160@Cd, 3217@Hs+Pw, 3763@Cd, 3842@Pw+Rs+Hs+b6, 3947@Hs+Pa+Lq+Pw
+-6270 S : 2564@Hs+Pa+Lq+Pw, 2644@Rs+Cd, 2733@Pw+Rs+Hs+b6, 2818@Cd, 2895@Pw+Rs+Hs+b6, 2978@Hs+Pw, 3043@Pa+Lq, 3103@Gs, 3157@b6+b4, 3761@Rs+b4, 3840@Hs+Pa+b4+Lq+Pw, 3944@Pw+Rs+Hs+b6
+-6187 N : 2813@Cd, 2890@Hs+Pa+Lq+Pw, 2973@Rs+Cd, 3038@Pa+Lq, 3939@Hs+Pa+Lq+Pw, 4025@Hs+b4+Pw

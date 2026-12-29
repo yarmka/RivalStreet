@@ -11,7 +11,7 @@ const COM := Vector3(0.0, 1.0, -0.4)                  # model space: origin unde
 const INERTIA := Vector3(7500.0, 8500.0, 3800.0)      # pitch (x), yaw (y), roll (z) - big = heavy, slow to start and slow to stop turning
 
 # ───────────── engine / rotor ─────────────
-const SPIN_UP_TIME := 8.0        # s from 0 to full rotor speed
+const SPIN_UP_TIME := 5.0        # s from 0 to full rotor speed
 const SPIN_DOWN_TIME := 14.0     # s from full to 0 after the engine is stopped
 const ROTOR_MAX_RAD := 26.0      # rad/s of the drawn main rotor at 100 % (the real disc / blur look comes in section 2)
 const TAIL_RATIO := 5.2          # the tail rotor turns faster than the main rotor
@@ -56,16 +56,16 @@ const TAIL_SPIN := 0.9           # rad/s^2: torque of the main rotor that turns 
 
 # ───────────── lift ─────────────
 const COLLECTIVE_HOVER := 1.0    # thrust / weight at full rotor speed and the lift button released = hover
-const COLLECTIVE_UP := 1.18      # lift button held
+const COLLECTIVE_UP := 1.5      # lift button held
 const COLLECTIVE_DOWN := 0.40    # descend button held (low: a real, fast descent)
-const COLLECTIVE_RATE := 0.25    # how fast the collective moves (1/s) - smooth, no sudden change of speed
+const COLLECTIVE_RATE := 0.6    # how fast the collective moves (1/s) - smooth, no sudden change of speed
 
 # ───────────── drag (gives the steady speeds, no artificial limit) ─────────────
 const DRAG_H_LIN := 0.05         # 1/s   (always)
-const DRAG_H_ROTOR := 0.06       # 1/s   extra, scaled with the rotor speed
-const DRAG_H_QUAD := 0.007       # 1/m
+const DRAG_H_ROTOR := 0.03       # 1/s   extra, scaled with the rotor speed
+const DRAG_H_QUAD := 0.0035       # 1/m
 const DRAG_V_LIN := 0.04
-const DRAG_V_ROTOR := 0.50       # the rotor disc damps the climb / descent rate
+const DRAG_V_ROTOR := 0.35       # the rotor disc damps the climb / descent rate
 const DRAG_V_QUAD := 0.012
 
 # ───────────── turning: target rate (rad/s), response (1/s), maximum acceleration (rad/s^2) ─────────────
@@ -75,15 +75,15 @@ const RATE_YAW := 0.55
 const GAIN_PITCH := 2.6
 const GAIN_ROLL := 2.6
 const GAIN_YAW := 1.6
-const ACC_PITCH := 0.55
+const ACC_PITCH := 0.9
 const ACC_ROLL := 0.5
 const ACC_YAW := 0.26            # slow, heavy turning
 const LEVEL_RATE := 0.5          # 1/s of the self-levelling assist
 const LEVEL_MAX_TILT := 1.05     # rad (60 deg): beyond this the assist is off (section 4: the player recovers by hand)
-const TILT_TAN := 0.75           # section 3: full stick tilts the rotor axis towards the wanted direction by atan(0.85) = 40 deg (cruise ~100 km/h)
+const TILT_TAN := 1.0           # section 3: full stick tilts the rotor axis towards the wanted direction by atan(0.85) = 40 deg (cruise ~100 km/h)
 const STICK_GAIN := 1.35         # a stick pushed ~75 % already gives the full tilt (a thumb rarely reaches the rim)
 const TILT_GAIN := 0.85          # 1/s attitude response
-const TILT_RATE := 0.5           # rad/s max tilt rate (the acceleration limits below still make it heavy)
+const TILT_RATE := 0.8           # rad/s max tilt rate (the acceleration limits below still make it heavy)
 const YAW_ALIGN_GAIN := 0.4      # 1/s: the nose follows the camera heading while the stick is held
 const LIFT_CUT_DOT := -0.1       # section 4: up-axis . world-up below this = upside down -> no lift
 const LIFT_BACK_DOT := 0.35      # back above this (about 70 deg from upright) the lift returns

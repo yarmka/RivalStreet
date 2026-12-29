@@ -50,7 +50,7 @@ func _build() -> void:
 		blur.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 		blur.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		var bm := ShaderMaterial.new()
-		bm.shader = load("res://ui/icons/menu_blur.gdshader") as Shader
+		bm.shader = ResourceTrace.load_res("res://ui/icons/menu_blur.gdshader") as Shader
 		blur.material = bm
 		_root.add_child(blur)
 
@@ -72,7 +72,7 @@ func _build() -> void:
 	if not _intro_done:
 		_intro_done = true
 		_play_intro.call_deferred()
-	_create_profile.call_deferred() # صفحة البروفايل تُبنى مسبقاً حتى لا يحصل لاق عند فتحها
+	_prebuild_profile.call_deferred() # صفحة البروفايل تُبنى مسبقاً حتى لا يحصل لاق عند فتحها (بعد ما تهدأ الشاشة الرئيسية)
 
 
 func _new_page() -> Control:
@@ -109,6 +109,12 @@ func _build_map_list() -> void:
 		card.tapped.connect(_select_map.bind(path))
 		list.add_child(card)
 		_cards[path] = card
+	var refresh := Timer.new()
+	refresh.wait_time = 0.5
+	refresh.autostart = true
+	refresh.timeout.connect(_refresh_map_cards)
+	scroll.add_child(refresh)
+	_refresh_map_cards.call_deferred()
 	var pad_bottom := Control.new()
 	pad_bottom.custom_minimum_size.y = 120 * _k
 	pad_bottom.mouse_filter = Control.MOUSE_FILTER_PASS
@@ -272,6 +278,7 @@ func _goto(page: String, animate: bool = true) -> void:
 		_profile_screen.commit_now()
 	_page_name = page
 	_nav_select(page, animate)
+	_sync_profile_active(page != "profile")
 	if in_node == null:
 		return
 	if page == "profile":
@@ -305,6 +312,41 @@ func _goto(page: String, animate: bool = true) -> void:
 				out_node.visible = false)
 
 
+## The garage / profile stage runs ONLY while the profile page is the page on screen (and the settings are not covering it).
+## Leaving the page switches it off after the slide-out animation; the menu being asleep (in game) keeps it off anyway.
+func _sync_profile_active(delay_off: bool = false) -> void:
+	if not is_instance_valid(_profile_screen):
+		return
+	var want: bool = _page_name == "profile" and not _settings_covering
+	if want or not delay_off:
+		_profile_screen.set_active(want)
+		return
+	await get_tree().create_timer(0.4, true).timeout
+	if is_instance_valid(_profile_screen):
+		_profile_screen.set_active(_page_name == "profile" and not _settings_covering)
+
+
+## The garage is built in the background of the main menu, but NOT in the first frames (intro animation, music, the page itself):
+## its glb is read by a loader thread first, then the (now cheap) build happens once the menu has settled.
+func _prebuild_profile() -> void:
+	var path := "res://garage/garage_workshop.glb"
+	if not ResourceLoader.has_cached(path):
+		ResourceLoader.load_threaded_request(path)
+	await get_tree().create_timer(2.5).timeout
+	var tries := 0
+	while is_inside_tree() and tries < 300 and ResourceLoader.load_threaded_get_status(path) == ResourceLoader.THREAD_LOAD_IN_PROGRESS:
+		tries += 1
+		await get_tree().process_frame
+	if ResourceLoader.load_threaded_get_status(path) == ResourceLoader.THREAD_LOAD_LOADED:
+		ResourceLoader.load_threaded_get(path)   # releases the loader's own reference, so the garage can be unloaded later
+	if is_inside_tree() and not _started:
+		_create_profile()
+		# PERF: one hidden draw of the garage while the player is still on the main page (shader compile + render-target alloc happen now, not on first tap)
+		await get_tree().create_timer(1.2, true).timeout
+		if is_inside_tree() and not _started and _page_name != "profile" and is_instance_valid(_profile_screen):
+			_profile_screen.warm_render()
+
+
 func _create_profile() -> void:
 	if _root == null or is_instance_valid(_profile_screen):
 		return
@@ -327,3 +369,4 @@ func _create_profile() -> void:
 	if is_instance_valid(_nav):
 		_root.move_child(ps, _nav.get_index())
 	_profile_screen = ps
+	ps.set_active(false)   # _goto switches it on the moment the page is shown

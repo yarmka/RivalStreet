@@ -1,5 +1,6 @@
 extends Node
 class_name DayNightCycle
+const TreeFind = preload("res://world/TreeFind.gd")
 ## 24-hour day / night cycle with a real sun and moon.
 ##  - 1 game minute = `seconds_per_game_minute` real seconds (default 2), so a full day lasts 48 real minutes.
 ##  - Starts at 06:00 (sunrise). Fog is off by default (the fog option in the settings screen controls it).
@@ -14,13 +15,17 @@ signal hour_changed(hours: float)
 
 const SKY_SHADER: Shader = preload("res://world/sky_day_night.gdshader")
 const GS = preload("res://ui/GameSettings.gd")
+const FireFx = preload("res://weapons/FireFx.gd")
 const FLARE = preload("res://ui/SunFlare.gd")
+const NewCityScript = preload("res://world/city2/NewCity.gd")
+const CityMeshScript = preload("res://world/city2/CityMesh.gd")
 const CityLayout = preload("res://world/CityLayout.gd")   # building positions / sizes: the baked skyline reflection is made from them
 const SKYLINE_N: int = 256            # azimuth columns of the skyline picture (one column = 1.4 degrees)
 const SKYLINE_GY: float = 0.16        # ground level of the city (CityDressing.GY)
 const SKYLINE_STATION_REMOVE: Array[int] = [74, 75, 76]   # same towers CityDressing skips
-const FpsMode = preload("res://world/maps/FpsMode.gd")   # the FPS team map: always noon, never night
-const MineState = preload("res://world/maps/MineState.gd")   # inside a mining cave the sun / moon / ambient light fade out for the player
+const HORIZON_HAZE = preload("res://world/HorizonHaze.gd")
+const CityGlobals = preload("res://world/city2/CityGlobals.gd")
+const CLOUD_FIELD = preload("res://world/CloudField.gd")   # volumetric cloud decks + cloud shadows (world/cloud_deck.gdshader)
 
 ## [sun height (sin of elevation), sky top colour, sky horizon colour] (sRGB). Real twilight sequence: night, astronomical /
 ## nautical / civil twilight, sunrise, golden hour, day. The warm sunrise / sunset colours are NOT painted over the whole
@@ -82,12 +87,20 @@ var _sun_col: Color = Color(1.0, 0.95, 0.85)
 var _overcast: float = 0.0
 var _flash: float = 0.0
 var _weather_fog: float = 0.0
+var _dark_k: float = 0.0   # 0..1 how black the clouds are (WeatherController)
+var _weather_clouds: float = 0.0   # cloud cover asked for by the weather
+var _storm: float = 0.0   # 0..1 storm clouds gathering (WeatherController): drives the 3D storm cloud layer
+var _sky_fast_t: float = 0.0   # >0 while the weather is fading: the sky refreshes at 0.6 s instead of 1.5 s
+var _mist: float = 0.0   # 0..1 real fog (WeatherController): the sky itself turns into haze, the sun fades, the light goes flat
 var _globals_ready: bool = false
 var _skyline_img: Image
 var _skyline_tex: ImageTexture
 var _skyline_from: Vector2 = Vector2(1.0e9, 1.0e9)   # where the skyline picture was last built from (x, z)
 var _skyline_timer: float = 0.0
+var _skyline_puddles: bool = false   # WeatherController: the puddles also read the skyline picture (even when sky_fx is 0)
 var _city_root: Node3D
+var _haze: Node3D
+var _clouds: CloudField   # the 3D cloud field (null until the sky is built)
 var _fx: int = -1   # graphics setting "sky_fx" (0 low .. 2 high); weak GPUs are held at 1
 const FPS_HOUR: float = 12.0   # the FPS team map keeps this time of day (full daylight)
 var _fps_locked: bool = false
@@ -118,6 +131,12 @@ func _ready() -> void:
 	add_child(_moon)
 	_ensure_shader_globals()
 	_build_sky()
+	if _sky_mat != null:
+		_clouds = CLOUD_FIELD.new()
+		_clouds.name = "CloudField"
+		add_child(_clouds)
+	_haze = HORIZON_HAZE.new()
+	add_child(_haze)
 	_update_sky()
 	_update_lights()
 	add_child(FLARE.new())
@@ -128,6 +147,7 @@ func _ready() -> void:
 ## NOTE: RenderingServer.global_shader_parameter_get() is editor-only (it logs "should never be used outside the editor"
 ## and hurts performance), so it is never called here: the declaration is looked up in ProjectSettings instead.
 func _ensure_shader_globals() -> void:
+	CityGlobals.ensure()   # city_night / fx_mist / lamp light: exist before any map shader is compiled
 	_declare_global(&"sky_sun_dir", RenderingServer.GLOBAL_VAR_TYPE_VEC3, Vector3(0.0, 1.0, 0.0))
 	_declare_global(&"sky_moon_dir", RenderingServer.GLOBAL_VAR_TYPE_VEC3, Vector3(0.0, -1.0, 0.0))
 	_declare_global(&"sky_cloud_time", RenderingServer.GLOBAL_VAR_TYPE_FLOAT, 0.0)
@@ -159,7 +179,7 @@ func _build_sky() -> void:
 	# texture = green / wrong colours when entering the map). in_3d_space = seamless from 3D noise (no seams / bright lines in the clouds).
 	var ct_img: Image = cn.get_seamless_image(512, 512, false, true, 0.1, true)
 	ct_img.generate_mipmaps()
-	var ct: ImageTexture = ImageTexture.create_from_image(ct_img)
+	var ct: ImageTexture = SafeTex.from_image(ct_img)
 	_sky_mat.set_shader_parameter("cloud_tex", ct)
 	# a second, cellular noise: its cells become the round billows (puffs) of the cumulus clouds
 	var pn := FastNoiseLite.new()
@@ -171,7 +191,7 @@ func _build_sky() -> void:
 	pn.seed = 11
 	var pt_img: Image = pn.get_seamless_image(512, 512, false, true, 0.1, true)
 	pt_img.generate_mipmaps()
-	var pt: ImageTexture = ImageTexture.create_from_image(pt_img)
+	var pt: ImageTexture = SafeTex.from_image(pt_img)
 	_sky_mat.set_shader_parameter("puff_tex", pt)
 	# Weak GPUs use one cloud layer even when the player raises view distance.
 	# Mali-G57 was measured with view_distance=500, which bypassed the old <=150 test
@@ -181,9 +201,10 @@ func _build_sky() -> void:
 	_sky_mat.set_shader_parameter("cloud_lite", 1.0 if weak_gpu or short_view else 0.0)
 	# baked city skyline (reflected by the car paint / glass through the sky's radiance map): a 256 x 1 picture of the roofline
 	_skyline_img = Image.create(SKYLINE_N, 1, false, Image.FORMAT_RGBA8)
-	_skyline_tex = ImageTexture.create_from_image(_skyline_img)
+	_skyline_tex = SafeTex.from_image(_skyline_img)
 	_sky_mat.set_shader_parameter("skyline_tex", _skyline_tex)
 	_sky_mat.set_shader_parameter("skyline_on", 0.0)
+	_sky_mat.set_shader_parameter("cloud3d", 1.0)   # the 3D clouds are always on
 	var sky := Sky.new()
 	sky.sky_material = _sky_mat
 	sky.radiance_size = Sky.RADIANCE_SIZE_256   # realtime skies force 256 anyway (it only logged a warning)
@@ -281,7 +302,7 @@ func is_night() -> bool:
 
 ## 0..1 how overcast the weather look is (the lens flare fades with it).
 func overcast_amount() -> float:
-	return _overcast
+	return maxf(_overcast, _mist * 0.9)   # dense fog also hides the sun flare
 
 
 ## Direction TOWARD the sun (unit vector, world space).
@@ -323,11 +344,44 @@ func phase_name() -> String:
 	return "ليل"
 
 
+func set_cloud_density(k: float) -> void:
+	if _clouds != null:
+		_clouds.set_density(k)
+
+
+func lightning_glow(k: float) -> void:
+	if _clouds != null:
+		_clouds.set_strike(k)
+
+
+func lightning_at(at: Vector3) -> void:
+	if _clouds != null:
+		_clouds.set_strike_pos(at)
+
+
 ## Weather look from world/WeatherController.gd: gray 0..1 (overcast), flash 0..1 (lightning), fog density.
-func set_weather_look(gray: float, flash: float, fog_density: float) -> void:
+func set_weather_look(gray: float, flash: float, fog_density: float, mist: float = 0.0, storm: float = 0.0, dark: float = 0.0, clouds_k: float = 0.0) -> void:
+	var new_dark: float = clampf(dark, 0.0, 1.0)
+	var new_clouds: float = clampf(clouds_k, 0.0, 1.0)
+	if absf(new_dark - _dark_k) > 0.004 or absf(new_clouds - _weather_clouds) > 0.004:
+		_dark_k = new_dark
+		_weather_clouds = new_clouds
+		_sky_fast_t = 3.0
+		_sky_timer = minf(_sky_timer, 0.6)
+	var new_storm: float = clampf(storm, 0.0, 1.0)
+	if absf(new_storm - _storm) > 0.003 or (new_storm == 0.0 and _storm != 0.0):
+		_storm = new_storm
+		if _clouds != null:
+			_clouds.set_storm(_storm)
 	var new_overcast: float = clampf(gray, 0.0, 1.0)
+	var new_mist: float = clampf(mist, 0.0, 1.0)
+	if absf(new_mist - _mist) > 0.004:
+		_sky_fast_t = 3.0
+		_sky_timer = minf(_sky_timer, 0.6)
+	_mist = new_mist
 	if absf(new_overcast - _overcast) > 0.004:
-		_sky_timer = minf(_sky_timer, 0.12) # the weather is fading in / out: refresh the sky more often so it changes smoothly
+		_sky_fast_t = 3.0
+		_sky_timer = minf(_sky_timer, 0.6) # the weather is fading in / out: refresh the sky more often so it changes smoothly
 	_overcast = new_overcast
 	_flash = clampf(flash, 0.0, 1.5)
 	_weather_fog = maxf(fog_density, 0.0)
@@ -346,7 +400,7 @@ func _after_time_jump() -> void:
 
 func _process(delta: float) -> void:
 	# FPS team map only: time stops at noon (a phone / LAN message cannot move it, the loop below puts it back)
-	if FpsMode.active:
+	if false:
 		if not _fps_locked:
 			_fps_locked = true
 			_fps_prev_running = running
@@ -375,8 +429,11 @@ func _process(delta: float) -> void:
 	elif _globals_ready:
 		RenderingServer.global_shader_parameter_set(&"sky_cloud_time", _cloud_time)
 	_sky_timer -= delta
+	_sky_fast_t = maxf(_sky_fast_t - delta, 0.0)
 	if _sky_timer <= 0.0:
-		_sky_timer = 0.6 # the palette changes slowly: a refresh every 0.6 s is enough
+		# PERF: every sky refresh changes the sky material, which makes the GPU rebuild the 256 radiance map (ambient / reflections).
+		# With steady weather the palette moves ~0.01 h per refresh (a day is 48 min), so 1.5 s looks identical; a weather fade / lightning keeps 0.6 s.
+		_sky_timer = 0.6 if (_sky_fast_t > 0.0 or _flash > 0.01) else 1.5
 		_update_sky()
 	var minute: int = int(hours * 60.0)
 	if minute != _last_minute:
@@ -435,7 +492,16 @@ func _update_lights() -> void:
 	var md: Vector3 = _finite_dir(_moon_dir(sd), Vector3.DOWN)
 	var night_k: float = 1.0 - smoothstep(-0.18, 0.02, sy)
 	_sun_col = _ramp(sy, SUN_STOPS, 1)
+	FireFx.set_night(1.0 - smoothstep(-0.08, 0.25, sy) * (1.0 - 0.35 * maxf(_overcast, _mist)))   # fire: pale by day, bright at night
 
+	# night switch of the whole city (windows, street lamps, car lamp halos). It was only set by the old city map, so on the island it stayed 0.
+	TrafficCarLights.cycle_night = 1.0 - smoothstep(-0.10, 0.08, sy)
+	RenderingServer.global_shader_parameter_set(&"city_night", TrafficCarLights.cycle_night)
+	RenderingServer.global_shader_parameter_set(&"fx_mist", clampf(maxf(_mist, _weather_fog * 25.0), 0.0, 1.0))
+	var day_l: float = smoothstep(-0.05, 0.25, sy)
+	var sun_l := Color(_sun_col.r, _sun_col.g, _sun_col.b) * (day_l * (1.0 - _overcast * 0.65) * (1.0 - _mist * 0.4))
+	sun_l += Color(0.05, 0.07, 0.12) * night_k
+	FireFx.set_sun(sd if sy > -0.05 else md, sun_l)   # lit smoke
 	if _globals_ready:
 		RenderingServer.global_shader_parameter_set(&"sky_sun_dir", sd)
 		RenderingServer.global_shader_parameter_set(&"sky_moon_dir", md)
@@ -445,18 +511,23 @@ func _update_lights() -> void:
 		_aim(_sun, sd)
 		var k: float = smoothstep(-0.04, 0.22, sy)
 		_sun.light_color = _sun_col
-		_sun.light_energy = (1.45 * (1.0 - _overcast * 0.68) + _flash * 2.0) * k * (1.0 - MineState.dark)
+		_sun.light_energy = (1.45 * (1.0 - _overcast * 0.68) * (1.0 - _mist * 0.40) + _flash * 2.0) * k * (1.0 - 0.0)   # fog scatters the sun: soft, flat light
 		_sun.visible = k > 0.005 or _flash > 0.05
 	if _moon != null:
 		_aim(_moon, md)
 		_moon.shadow_enabled = false
 		var mk: float = smoothstep(0.02, 0.25, md.y) * night_k
-		_moon.light_energy = 0.18 * mk * lerpf(0.08, 1.0, moon_illumination()) * (1.0 - MineState.dark)
+		_moon.light_energy = 0.18 * mk * lerpf(0.08, 1.0, moon_illumination()) * (1.0 - 0.0)
 		_moon.visible = mk > 0.005
+		if _clouds != null:
+			_clouds.set_moon(mk * lerpf(0.08, 1.0, moon_illumination()) * (1.0 - _overcast * 0.4))   # the clouds catch the moonlight too
 
 	if _env != null:
 		var day_k: float = smoothstep(-0.10, 0.20, sy)
-		_env.ambient_light_energy = (lerpf(1.1, 0.6, day_k) * (1.0 - _overcast * 0.2) + _flash * 0.8) * lerpf(1.0, 0.1, MineState.dark)
+		_env.ambient_light_energy = (lerpf(1.1, 0.6, day_k) * (1.0 - _overcast * 0.2) + _flash * 0.8) * lerpf(1.0, 0.1, 0.0)
+		# moonlit ambient: without it the streets and trees are pure black at night (free: one constant colour mixed with the sky light)
+		_env.ambient_light_color = Color(0.20, 0.27, 0.46)
+		_env.ambient_light_sky_contribution = lerpf(0.45, 1.0, day_k)
 
 
 func _update_sky() -> void:
@@ -473,10 +544,12 @@ func _update_sky() -> void:
 	var cl_light: Color = Color(0.10, 0.12, 0.19).lerp(Color(0.93, 0.94, 0.96), day_k).lerp(Color(1.0, 0.72, 0.56), dusk_k * 0.45)
 	var cover: float = cloud_cover * lerpf(0.30, 1.0, day_k) # few clouds at night
 
+	cover = lerpf(cover, _weather_clouds, smoothstep(0.42, 0.95, _weather_clouds))   # cloudy weather fills the sky
+	cl_light = cl_light.darkened(_dark_k * 0.55)   # black storm clouds
 	# overcast weather: the whole sky goes to a flat grey, the clouds become a thick grey ceiling
 	if _overcast > 0.001:
 		var grey_level: float = lerpf(0.05, 0.50, day_k)
-		var grey: Color = Color(grey_level * 0.92, grey_level * 0.96, grey_level)
+		var grey: Color = Color(grey_level * 0.90, grey_level * 0.97, grey_level * 1.06)
 		top = top.lerp(grey * 0.85, _overcast)
 		hor = hor.lerp(grey * 1.12, _overcast)
 		cl_light = cl_light.lerp(Color(0.70, 0.72, 0.75) * (0.25 + 0.75 * day_k), _overcast * 0.8)
@@ -484,6 +557,11 @@ func _update_sky() -> void:
 	if _flash > 0.01:
 		top = top.lerp(Color(0.80, 0.84, 1.0), minf(_flash * 0.5, 0.7))
 		hor = hor.lerp(Color(0.90, 0.92, 1.0), minf(_flash * 0.6, 0.8))
+	# real fog: one luminous grey-white haze colour for the sky, the far ground and the clouds (day bright, dusk faintly warm, night dark)
+	var mist_col: Color = Color(0.72, 0.77, 0.82) * lerpf(0.09, 1.0, day_k)   # a slightly bluish, brighter haze (not flat grey)
+	mist_col = mist_col.lerp(Color(0.74, 0.62, 0.55) * 0.85, dusk_k * 0.30 * (1.0 - night_k))
+	if _mist > 0.001:
+		cl_light = cl_light.lerp(mist_col, _mist * 0.70)   # the clouds melt into the haze
 
 	if _sky_mat != null:
 		_sky_mat.set_shader_parameter("top_color", top)
@@ -494,25 +572,41 @@ func _update_sky() -> void:
 		_sky_mat.set_shader_parameter("sun_strength", smoothstep(-0.06, 0.1, sy))
 		_sky_mat.set_shader_parameter("night_k", night_k)
 		_sky_mat.set_shader_parameter("dusk_k", dusk_k)
-		_sky_mat.set_shader_parameter("cloud_cover", cover)
+		_sky_mat.set_shader_parameter("cloud_cover", cover * lerpf(0.85, 1.0, _overcast) * (_clouds.sky_factor() if _clouds != null else 1.0))   # the dome's clouds fade out above the deck (planes)
 		_sky_mat.set_shader_parameter("overcast", _overcast)
+		_sky_mat.set_shader_parameter("mist", _mist)
+		_sky_mat.set_shader_parameter("mist_color", mist_col)
 		_sky_mat.set_shader_parameter("moon_illum", moon_illumination())
 		_sky_mat.set_shader_parameter("cloud_light", cl_light)
 		_sky_mat.set_shader_parameter("cloud_dark", cl_light * Color(0.50, 0.55, 0.66))
+	if _clouds != null:
+		_clouds.set_look(cl_light, cl_light * Color(0.66, 0.74, 0.86), _sun_col, glow, hor, dusk_k, night_k, _overcast, cover, _flash)
+		_clouds.set_sun_dir(sd)
+	if _haze != null:
+		_haze.set_color(hor.lerp(mist_col, _mist * 0.92))
 	if _env != null:
-		_env.fog_light_color = hor
+		_env.fog_light_color = hor.lerp(mist_col, _mist * 0.92)   # far things fade into the SAME colour the sky has at the horizon: no seam
 		_env.fog_density = maxf(lerpf(0.0010, 0.0007, day_k) + 0.0006 * dusk_k, _weather_fog)   # a light haze: ~25% at 400 m by day
-		_env.fog_sun_scatter = 0.25 * day_k * (1.0 - _overcast)
+		# long draw distance: thin the clear-weather haze, or it would hide everything past ~3 km (rain / mist keep theirs)
+		var far_v: float = float(GS.eff("view_distance"))
+		_env.fog_density = maxf(_env.fog_density if far_v <= 2000.0 else minf(_env.fog_density, 3.0 / far_v), _weather_fog)
+		_env.fog_sun_scatter = (0.25 * day_k + 0.30 * dusk_k) * (1.0 - _overcast) * (1.0 - _mist)   # the haze glows warm on the sun's side, most of all at sunrise / sunset
+		# aerial perspective: distant things take the colour of the REAL sky in that direction (orange toward a sunset, blue away from it, grey
+		# under cloud) instead of one flat fog colour. A small cost (one soft sky read), the biggest depth cue there is.
+		_env.fog_aerial_perspective = 0.60 * (1.0 - 0.5 * _overcast) * (1.0 - 0.5 * _mist)
+		# the eye adapts: a touch brighter at night and in the golden light, a touch flatter and darker under heavy cloud
+		_env.tonemap_exposure = 1.0 + 0.10 * night_k + 0.05 * dusk_k - 0.06 * _overcast
+		_env.adjustment_contrast = float(GS.get_value("contrast")) * (1.0 + 0.05 * day_k * (1.0 - _overcast) - 0.03 * _overcast - 0.03 * _mist)   # flat grey light in the rain, crisp contrast in clear sun
 		# Realism that costs nothing: the colour-grading pass is always on (GameSettings), so changing its saturation is free for the GPU.
 		# Rain / overcast washes the colours out and the night sees less colour, like the eye does. The player's own saturation is the base.
 		var base_sat: float = float(GS.get_value("saturation"))
-		_env.adjustment_saturation = base_sat * (1.0 - 0.16 * _overcast - 0.20 * night_k)
+		_env.adjustment_saturation = base_sat * (1.0 - 0.05 * _overcast - 0.20 * night_k - 0.04 * _mist)   # rain / fog keep the colours (was 0.16 / 0.12: everything went grey)
 		# morning mist: a low layer of haze hugging the ground around dawn / early morning (gone by late morning), thicker after rain-ish overcast
 		var morning: float = 1.0 if hours < 12.0 else 0.0
 		var mist_k: float = morning * smoothstep(-0.14, -0.02, sy) * (1.0 - smoothstep(0.06, 0.38, sy))
 		mist_k = clampf(mist_k + 0.25 * _overcast * day_k, 0.0, 1.0) * (0.0 if _fx < 1 else (0.6 if _fx == 1 else 1.0))
 		_env.fog_height = 5.0
-		_env.fog_height_density = 0.055 * mist_k   # (needs the fog option of the settings screen to be on)
+		_env.fog_height_density = 0.055 * mist_k + 0.05 * _mist   # real fog adds a ground-hugging layer on top. (needs the fog option of the settings screen to be on)
 
 
 ## Baked skyline for the reflections: for every direction around the camera, how high the city's roofline stands (from the layout data, the same
@@ -521,11 +615,12 @@ func _update_sky() -> void:
 func _update_skyline() -> void:
 	if _sky_mat == null or _skyline_img == null:
 		return
-	if _fx < 1:
+	var sky_uses: bool = _fx >= 1
+	if not sky_uses and not _skyline_puddles:
 		_sky_mat.set_shader_parameter("skyline_on", 0.0)
 		return
 	if _city_root == null or not is_instance_valid(_city_root):
-		_city_root = get_tree().root.find_child("CityRoot", true, false) as Node3D
+		_city_root = TreeFind.find(get_tree(), "CityRoot", 10000) as Node3D
 	if _city_root == null or not _city_root.is_inside_tree():
 		_sky_mat.set_shader_parameter("skyline_on", 0.0)
 		_skyline_from = Vector2(1.0e9, 1.0e9)
@@ -545,6 +640,17 @@ func _update_skyline() -> void:
 	var near := PackedFloat32Array()
 	top.resize(SKYLINE_N)
 	near.resize(SKYLINE_N)
+	if NewCityScript.active:   # section 6: the new city lists its own buildings (CityMesh.skyline: x, z, radius, top y)
+		var rec: PackedFloat32Array = CityMeshScript.skyline
+		for i in range(0, rec.size(), 4):
+			var rel2 := Vector2(rec[i] + off.x - cp.x, rec[i + 1] + off.z - cp.z)
+			var dist2: float = rel2.length()
+			if dist2 < 2.0 or dist2 > 700.0:
+				continue
+			var elev2: float = atan2(maxf(rec[i + 3] + off.y - cp.y, 0.0), dist2)
+			if elev2 < 0.01:
+				continue
+			_skyline_mark(top, near, rel2, dist2, rec[i + 2], elev2)
 	var data: Array = CityLayout.BUILDINGS
 	var types: Array = CityLayout.TYPES
 	for i in range(0, data.size(), 5):
@@ -576,7 +682,38 @@ func _update_skyline() -> void:
 	for x in SKYLINE_N:
 		_skyline_img.set_pixel(x, 0, Color(clampf(top[x] / 1.2, 0.0, 1.0), near[x], 0.0, 1.0))
 	_skyline_tex.update(_skyline_img)
-	_sky_mat.set_shader_parameter("skyline_on", 1.0)
+	_sky_mat.set_shader_parameter("skyline_on", 1.0 if sky_uses else 0.0)
+
+
+## Writes one building into the skyline columns: the highest angle above the horizon per azimuth column (+ how near it is).
+func _skyline_mark(top: PackedFloat32Array, near: PackedFloat32Array, rel: Vector2, dist: float, rad: float, elev: float) -> void:
+	var centre: float = atan2(rel.y, rel.x)   # same as atan(dir.z, dir.x) in the sky shader
+	var half: float = PI * 0.5 if dist <= rad else asin(clampf(rad / dist, 0.0, 1.0))
+	var b0: int = int(floor((centre - half) / TAU * SKYLINE_N + SKYLINE_N * 0.5))
+	var b1: int = int(ceil((centre + half) / TAU * SKYLINE_N + SKYLINE_N * 0.5))
+	for b in range(b0, b1 + 1):
+		var bi: int = posmod(b, SKYLINE_N)
+		if elev > top[bi]:
+			top[bi] = elev
+			near[bi] = clampf(1.0 - dist / 450.0, 0.0, 1.0)
+
+
+## The baked skyline picture, shared with the wet-ground shader (puddles mirror the same buildings as the car paint).
+func skyline_texture() -> Texture2D:
+	return _skyline_tex
+
+
+func skyline_ready() -> bool:
+	return _skyline_from.x < 1.0e8
+
+
+## WeatherController: true while the ground is wet, so the picture is built even when the sky effects are off.
+func set_puddle_skyline(on: bool) -> void:
+	if on == _skyline_puddles:
+		return
+	_skyline_puddles = on
+	_skyline_from = Vector2(1.0e9, 1.0e9)   # rebuild now
+	_skyline_timer = 0.0
 
 
 ## The graphics setting "sky_fx" (settings > graphics): 0 = off, 1 = medium, 2 = high. Read every 1.5 s, so changing it in the settings screen shows at once.

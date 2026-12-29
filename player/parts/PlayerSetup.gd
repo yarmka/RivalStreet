@@ -13,6 +13,11 @@ func _ready() -> void:
 	skin_id = PP.skin_id # السكن المحفوظ في البروفايل
 	spring_arm.add_excluded_object(get_rid()) # the arm's ray must never hit the player's own capsule
 	floor_snap_length = floor_snap
+	# Steep ground: the body used to treat anything over 45 degrees as a wall and stopped dead. Now it climbs up to ~55 degrees
+	# and keeps its speed ALONG the slope (floor_constant_speed) instead of losing it to the slope projection.
+	floor_max_angle = deg_to_rad(SLOPE_CLIMB_MAX_DEG)
+	floor_constant_speed = true
+	floor_stop_on_slope = true
 	_setup_collision_shape()
 	visual_root.scale = _visual_scale()
 	visual_root.position.y = model_y_offset
@@ -56,8 +61,8 @@ func _ready() -> void:
 	var wc: Node = preload("res://weapons/controller/WeaponController.gd").new()
 	wc.name = "Weapons"
 	add_child(wc)
-	if not DisplayServer.is_touchscreen_available() and not OS.has_feature("web"):
-		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+	# The mouse stays visible here (the main menu is on screen); MenuGame._start_game captures it when play begins.
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 
 
 ## Spawn exactly on the ground (not a metre above it, which made the player drop / jump at the start).
@@ -76,6 +81,7 @@ func _ground_point(pos: Vector3) -> Vector3:
 
 
 func _place_on_ground(pos: Vector3) -> void:
+	get_tree().call_group("rival_terrain", "ensure_ground", pos)
 	global_position = _ground_point(pos)
 	velocity = Vector3.ZERO
 	_spawn_grace = 1.0
@@ -119,6 +125,7 @@ func _setup_health() -> void:
 	health.damaged.connect(_on_hurt_camera)
 	if _target_skeleton != null:
 		_ragdoll = RagdollController.new()
+		_ragdoll.idle_detached = true   # no PhysicalBone3D in the physics world while alive (see RagdollController)
 		_ragdoll.build(_target_skeleton)
 
 
@@ -166,6 +173,8 @@ func _on_profile_changed() -> void:
 func reset_to_spawn() -> void:
 	if _intro_active:
 		_finish_intro()   # back to the menu / a new map while the cinematic runs
+	for r in [&"car_cin", &"pass_cin", &"drone"]:   # قفل سينماتك ما يعبر لماب جديد
+		set_lock(r, false)
 	_has_death_position = false   # a new start is not a respawn after a death: a random safe point, not "far from the death"
 	if _dead:
 		respawn()

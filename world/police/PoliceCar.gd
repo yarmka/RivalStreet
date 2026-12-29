@@ -18,17 +18,19 @@ const IDS: Array[String] = ["police_suv", "police_gt500"]
 const STOP_DIST: float = 11.0
 const SIREN_RANGE: float = 32.0
 const LIGHTS := {   # model space (front = -Z): roof/dash bar x,y,z and grille pair x,y,z
-	"police_suv": {"bx": 0.34, "by": 1.72, "bz": -0.15, "fx": 0.55, "fy": 0.62, "fz": -2.38},
+	"police_suv": {"bx": 0.34, "by": 1.72, "bz": -0.15, "fx": 0.55, "fy": 0.62, "fz": -2.38,
+			"bar_mesh": "Body_Body_3", "bar_min": Vector3(-0.72, 1.48, 0.0), "bar_max": Vector3(0.72, 1.75, 0.5)},   # the roof light bar of the glb itself
 	"police_tiger": {"root": true, "bx": 0.45, "by": 3.0, "bz": -0.8, "fx": 0.9, "fy": 1.5, "fz": -3.0},   # on the car node itself (the model is turned / scaled); estimated, check in game
-	"police_gt500": {"bx": 0.30, "by": 1.28, "bz": -0.55, "fx": 0.50, "fy": 0.62, "fz": -2.30},
+	"police_gt500": {"bx": 0.30, "by": 1.28, "bz": -0.55, "fx": 0.50, "fy": 0.62, "fz": -2.30,
+			"bar_mesh": "Body_Body_2", "bar_min": Vector3(-0.60, 1.38, 0.2), "bar_max": Vector3(0.60, 1.50, 0.6)},   # the CopLights bar of the glb itself
 }
 const RED := Color(1.0, 0.05, 0.05)
 const BLUE := Color(0.1, 0.25, 1.0)
-const REPLAN_S: float = 0.7
-const RAM_COOLDOWN: float = 1.4
+const REPLAN_S: float = 0.45
+const RAM_COOLDOWN: float = 1.0
 const RAM_REACH: float = 3.5
-const RAM_IMPULSE_PER_MS: float = 820.0   # N*s per m/s of closing speed (about 0.55 of the player's car mass)
-const RAM_IMPULSE_MAX: float = 9000.0
+const RAM_IMPULSE_PER_MS: float = 1400.0   # N*s per m/s of closing speed (about 0.55 of the player's car mass)
+const RAM_IMPULSE_MAX: float = 12500.0
 const BLOCK_STOP_DIST: float = 6.0
 const PIT_IMPULSE_BASE: float = 1800.0  # role pit: sideways kick on the TAIL of the player's car (N*s) ...
 const PIT_IMPULSE_PER_MS: float = 160.0   # ... plus this per m/s of his speed: his rear swings out and the car spins
@@ -36,14 +38,19 @@ const PIT_IMPULSE_MAX: float = 7500.0
 const SQUEEZE_AHEAD: float = 9.0         # role squeeze: metres in front of the player's car it drives, slowing down
 const FLANK_OFFSET: float = 4.2          # role flank: metres beside the player's car (centre to centre) it drives alongside
 const GUNNER_SEAT := {   # car space (front = -Z, +X = right): where the window gunner stands (x is mirrored for the left window); tune in game
-	"police_suv": Vector3(0.90, -0.10, -0.30),
-	"police_gt500": Vector3(0.82, -0.32, -0.25),
+	"police_suv": Vector3(0.80, -0.32, -0.20),     # feet BELOW the floor inside the car: only the upper body is out of the window
+	"police_gt500": Vector3(0.70, -0.58, -0.15),
 }
-static var _siren_stream: AudioStreamWAV = null
+static var _siren_stream: AudioStream = null
+const SIREN_FILE: String = "res://audio/police_siren.mp3"
 
 var car: PoliceVehicle
 var role: StringName = &"chase"
 var born_ms: int = Time.get_ticks_msec()   # when the car was created (the director does not teleport a fresh car)
+var patrol: bool = false               # cruising like traffic until a crime is reported
+var _lane: PackedVector2Array = PackedVector2Array()
+var _from: int = -1
+var _to: int = -1
 var siren_on: bool = false              # PoliceDirector lets only the nearest car sound its siren (section 4 leftover)
 var goal: Vector3 = Vector3.ZERO        # the player's feet (set by PoliceDirector every frame)
 var goal_vel: Vector3 = Vector3.ZERO
@@ -69,20 +76,80 @@ var _route_goal := Vector2(INF, INF)
 var _ram_cd: float = 0.0
 var _flank_side: float = 1.0        # role flank: +1 = drives on the player's left, -1 = on his right (it keeps the side it is already on)
 var _stuck_t: float = 0.0
+const BAR_SHADER = preload("res://world/police/police_bar.gdshader")
+static var _bar_mats: Dictionary = {}   # car_id -> the shared overlay material of that model's light bar
+var _bar_mi: MeshInstance3D = null      # the mesh of the model that carries the light bar (SUV / GT500); null = Tiger (built boxes)
+var _bar_on: bool = false
 var _mats: Array[StandardMaterial3D] = []   # [roofL, roofR, frontL, frontR]
 var _siren: AudioStreamPlayer3D
 
 
+## Cars that are not needed any more wait UNDER the map (hidden, no collision, no processing) and come back from there: no police car is
+## built again (the model, the boxes, the light bar) and none is deleted just because the stars went away. Only a car that exploded is gone.
+const PARK_POS := Vector3(0.0, -720.0, 0.0)
+const PARK_MAX: int = 8
+static var _parked: Array = []   # PoliceVehicle
+
+
+static func _take_parked(id: String) -> PoliceVehicle:
+	for i in range(_parked.size() - 1, -1, -1):
+		var v = _parked[i]
+		if not is_instance_valid(v) or not (v as Node).is_inside_tree():
+			_parked.remove_at(i)
+			continue
+		if (v as PoliceVehicle).car_id == id:
+			_parked.remove_at(i)
+			return v as PoliceVehicle
+	return null
+
+
+## Parks a vehicle under the map. false = it cannot be reused (exploded / pool full): the caller frees it.
+static func park_vehicle(c: PoliceVehicle) -> bool:
+	if c == null or not is_instance_valid(c) or c.dead or c.hp <= 0.0 or not c.is_inside_tree() or _parked.size() >= PARK_MAX:
+		return false
+	c.recycle_reset()
+	c.remove_from_group("police_cars")   # a parked car is not an obstacle / a unit of anybody
+	c.set_lod(2)
+	c.speed = 0.0
+	c.target_speed = 0.0
+	c.pos = PARK_POS
+	c.global_position = PARK_POS
+	c.reset_physics_interpolation()
+	c.process_mode = Node.PROCESS_MODE_DISABLED
+	_parked.append(c)
+	return true
+
+
+## Instance side of the parking: the siren and the lights stop, then the body goes under the map (the controller itself is freed by the caller).
+func retire_to_pool() -> bool:
+	if _siren != null and is_instance_valid(_siren) and _siren.playing:
+		_siren.stop()
+	for m in _mats:
+		m.emission_energy_multiplier = 0.0
+	_bar_set(false)
+	return PoliceCar.park_vehicle(car)
+
+
 static func spawn(scene: Node, id: String, at: Vector3, heading: float, w: WantedSystem, cops: int = 1, swat_cops: bool = false) -> PoliceCar:
-	var c := PoliceVehicle.create(id, at.y)
-	if c == null:
-		return null
+	var c: PoliceVehicle = _take_parked(id)
+	var reused: bool = c != null
+	if not reused:
+		c = PoliceVehicle.create(id, at.y)
+		if c == null:
+			return null
 	var pc := PoliceCar.new()
 	pc.car = c
 	pc._w = w
 	pc._cops_left = cops
 	pc.swat_cops = swat_cops
-	scene.add_child(c)
+	if reused:
+		if c.get_parent() != scene:
+			c.reparent(scene, false)
+		c.process_mode = Node.PROCESS_MODE_INHERIT
+		c.set_physics_process(true)   # the warm-up switched it off
+		c.set_lod(0)
+	else:
+		scene.add_child(c)
 	scene.add_child(pc)
 	c.add_to_group("police_cars")
 	c.place(at, heading, 8.0)
@@ -112,6 +179,7 @@ func _wreck_tick(delta: float) -> void:
 			_siren.stop()
 		for m in _mats:
 			m.emission_energy_multiplier = 0.0
+		_bar_set(false)
 	_leave_t -= delta
 	if _leave_t <= 0.0:
 		car.queue_free()
@@ -163,11 +231,28 @@ func _player() -> Node3D:
 
 
 func _build_lights() -> void:
+	if car.has_meta("pl_mats") and car.has_meta("pl_siren") and is_instance_valid(car.get_meta("pl_siren")):   # a reused car keeps its light bar and siren
+		_mats.assign(car.get_meta("pl_mats"))
+		_bar_mi = car.get_meta("pl_bar") as MeshInstance3D if car.has_meta("pl_bar") else null
+		_siren = car.get_meta("pl_siren") as AudioStreamPlayer3D
+		return
 	var body: Node3D = car.body_node if car.body_node != null else car.model
 	var cfg: Dictionary = LIGHTS[car.car_id]
 	if bool(cfg.get("root", false)):
 		body = car
-	for pair in [["bx", "by", "bz", Vector3(0.5, 0.09, 0.2)], ["fx", "fy", "fz", Vector3(0.28, 0.07, 0.1)]]:
+	if cfg.has("bar_mesh"):
+		_bar_mi = _find_bar(car.model if car.model != null else body, String(cfg["bar_mesh"]))
+	if _bar_mi != null:
+		var bmat: ShaderMaterial = _bar_mats.get(car.car_id)
+		if bmat == null:
+			bmat = ShaderMaterial.new()
+			bmat.shader = BAR_SHADER
+			bmat.set_shader_parameter("box_min", cfg["bar_min"])
+			bmat.set_shader_parameter("box_max", cfg["bar_max"])
+			_bar_mats[car.car_id] = bmat
+		_bar_mi.material_overlay = bmat
+		_bar_mi.set_meta("no_dent", true)
+	for pair in ([] if _bar_mi != null else [["bx", "by", "bz", Vector3(0.5, 0.09, 0.2)], ["fx", "fy", "fz", Vector3(0.28, 0.07, 0.1)]]):
 		for side in [-1, 1]:
 			var col: Color = RED if side < 0 else BLUE
 			var mi := MeshInstance3D.new()
@@ -192,12 +277,35 @@ func _build_lights() -> void:
 	_siren.volume_db = -3.0
 	_siren.max_db = 0.0
 	car.add_child(_siren)
+	car.set_meta("pl_mats", _mats.duplicate())
+	if _bar_mi != null:
+		car.set_meta("pl_bar", _bar_mi)
+	car.set_meta("pl_siren", _siren)
+
+
+func _find_bar(root: Node, suffix: String) -> MeshInstance3D:
+	for n in root.find_children("*", "MeshInstance3D", true, false):
+		if String(n.name).ends_with(suffix):
+			return n as MeshInstance3D
+	return null
+
+
+func _bar_set(on: bool) -> void:
+	if _bar_mi != null and is_instance_valid(_bar_mi) and on != _bar_on:
+		_bar_on = on
+		_bar_mi.set_instance_shader_parameter("lights_on", 1.0 if on else 0.0)
 
 
 ## Procedural wail (no audio asset): 4 s loop, 650..1450 Hz sweep.
-static func _make_siren() -> AudioStreamWAV:
+static func _make_siren() -> AudioStream:
 	if _siren_stream != null:
 		return _siren_stream
+	if ResourceLoader.exists(SIREN_FILE):
+		var file := load(SIREN_FILE) as AudioStreamMP3
+		if file != null:
+			file.loop = true
+			_siren_stream = file
+			return file
 	var rate := 22050
 	var n := rate * 4
 	var data := PackedByteArray()
@@ -220,6 +328,9 @@ static func _make_siren() -> AudioStreamWAV:
 	return s
 
 
+var _lit_key: int = -1   # last light phase written to the materials (-1 = never)
+
+
 func _process(delta: float) -> void:
 	var _tm: int = GameMonitor.t0()
 	_process_timed(delta)
@@ -231,13 +342,19 @@ func _process_timed(delta: float) -> void:
 		queue_free()
 		return
 	_t += delta
-	var on: bool = _state != &"gone" and _state != &"wreck" and car.lod < 2
+	var on: bool = not patrol and _state != &"gone" and _state != &"wreck" and car.lod < 2
+	if _bar_mi != null:
+		_bar_set(on)   # the model's own bar flashes by itself (shader + TIME): the script only switches it when the state changes
 	var ph: int = int(_t * 9.0) % 8
 	var l_on: bool = on and (ph == 0 or ph == 1 or ph == 2)
 	var r_on: bool = on and (ph == 4 or ph == 5 or ph == 6)
-	for k in _mats.size():
-		var lit: bool = l_on if k % 2 == 0 else r_on
-		_mats[k].emission_energy_multiplier = 7.0 if lit else 0.0
+	# only when the flash phase changes (9 times a second), not every frame: every write is a material update sent to the renderer
+	var phase_key: int = (1 if l_on else 0) | (2 if r_on else 0)
+	if phase_key != _lit_key:
+		_lit_key = phase_key
+		for k in _mats.size():
+			var lit: bool = l_on if k % 2 == 0 else r_on
+			_mats[k].emission_energy_multiplier = 7.0 if lit else 0.0
 	if _siren != null:
 		var want: bool = siren_on and _state != &"leave" and _state != &"wreck" and _w != null and _w.stars > 0 and _player() != null and xz().distance_to(Vector2(_player().global_position.x, _player().global_position.z)) < SIREN_RANGE
 		if want and not _siren.playing:
@@ -247,7 +364,13 @@ func _process_timed(delta: float) -> void:
 			_siren.stop()
 
 
+var _gate: AiRate.Gate = AiRate.Gate.new()   # AI rate (see AiRate)
+
+
 func _physics_process(delta: float) -> void:
+	delta = _gate.step(delta)
+	if delta <= 0.0:
+		return
 	var _tm: int = GameMonitor.t0()
 	_physics_process_timed(delta)
 	GameMonitor.t1("PoliceCar._physics_process (قيادة سيارة شرطة)", _tm)
@@ -259,13 +382,22 @@ func _physics_process_timed(delta: float) -> void:
 	if car.dead:
 		_wreck_tick(delta)
 		return
+	if car.driver_killed:   # the cop at the wheel was shot: nobody drives any more (the gunner / passengers go on)
+		car.target_speed = 0.0
+		car.steer_input = 0.0
+		_cops_left = 0
+		return
 	if _state == &"leave":
 		car.target_speed = 14.0
 		car.steer_input = 0.0
 		_leave_t -= delta
 		if _leave_t <= 0.0:
-			car.queue_free()
+			if not retire_to_pool():
+				car.queue_free()
 			queue_free()
+		return
+	if patrol:
+		_cruise(delta)
 		return
 	var pl := _player()
 	if pl == null:
@@ -298,6 +430,39 @@ func _physics_process_timed(delta: float) -> void:
 		_release_cops()
 		return
 	_drive(delta, me, g, dist, pv, pspeed, in_car)
+
+
+## Starts cruising on the lane a -> b.
+func start_patrol(a: int, b: int) -> void:
+	patrol = true
+	_from = a
+	_to = b
+	_lane = TrafficLanes.lane_points(a, b).duplicate()
+
+
+func _cruise(delta: float) -> void:
+	var me: Vector2 = xz()
+	while not _lane.is_empty() and me.distance_to(TrafficLanes.to_world(_lane[0])) < 5.0:
+		_lane.remove_at(0)
+	if _lane.is_empty():
+		var opts: Array = TrafficLanes.next_nodes(_from, _to)
+		var nxt: int = int(opts.pick_random()) if not opts.is_empty() else _from
+		_from = _to
+		_to = nxt
+		_lane = TrafficLanes.lane_points(_from, _to).duplicate()
+		return
+	var to: Vector2 = TrafficLanes.to_world(_lane[0]) - me
+	var err: float = wrapf(atan2(-to.x, -to.y) - car.heading, -PI, PI)
+	_feel_t -= delta
+	if _feel_t <= 0.0:
+		_feel_t = 0.2
+		_whiskers()
+	car.steer_input = clampf(err * 2.2 + _dodge, -1.0, 1.0)
+	car.target_speed = (4.0 if absf(err) > 0.5 else 8.0) * _brake
+	_stuck_t = _stuck_t + delta if car.speed < 0.5 else 0.0
+	if _stuck_t > 5.0:
+		_stuck_t = 0.0
+		car.reverse_t = 1.2
 
 
 ## Leaving the station: through the gate to the street, then the normal chase starts.
@@ -334,7 +499,11 @@ func _drive(delta: float, me: Vector2, g: Vector2, dist: float, pv: Vector2, psp
 		spd = minf(car.max_speed, 22.0 if dist > 45.0 else clampf(dist * 0.55, 0.0, 22.0))
 	# --- which way: straight when the line is clear and near, otherwise over the streets ---
 	var steer_to: Vector2 = aim
-	var direct: bool = adist < 42.0 and _clear_line(aim)
+	_line_t -= delta
+	if _line_t <= 0.0:
+		_line_t = 0.15 + randf() * 0.05
+		_line_ok = adist < 42.0 and _clear_line(aim)
+	var direct: bool = _line_ok and adist < 42.0
 	if not direct:
 		_replan_t -= delta
 		if (_replan_t <= 0.0 or _route.size() < 2 or aim.distance_to(_route_goal) > 22.0) and PoliceNav.allow():
@@ -365,6 +534,8 @@ func _drive(delta: float, me: Vector2, g: Vector2, dist: float, pv: Vector2, psp
 				_turn_across(delta)   # parks sideways across the street: both lanes blocked
 		else:
 			blocked_done = false
+	elif role == &"box" and in_car:
+		spd = minf(spd, clampf((adist - 1.5) * 1.4, 0.0, 16.0))
 	elif role == &"chase" and not in_car and dist < STOP_DIST:
 		spd = 0.0
 	if role == &"ram":
@@ -378,6 +549,11 @@ func _drive(delta: float, me: Vector2, g: Vector2, dist: float, pv: Vector2, psp
 	steer = clampf(steer + _dodge, -1.0, 1.0)
 	if role != &"ram":
 		spd *= _brake
+	var look: float = 5.0 + car.speed * car.speed / (2.0 * car.max_brake)
+	if car.is_wet(car.pos + car.forward() * look) or car.is_wet(car.pos + car.forward() * look * 0.5):
+		var lw: bool = car.is_wet(car.pos + car.forward().rotated(Vector3.UP, 0.7) * look)
+		steer = -1.0 if lw else 1.0
+		spd = minf(spd, 4.0)
 	car.target_speed = maxf(spd, 0.0)
 	car.steer_input = steer
 	if _stuck_t > 1.6 and car.reverse_t <= 0.0 and fmod(_stuck_t, 3.5) < 1.7:   # blocked: back off while turning, then try again
@@ -438,10 +614,16 @@ func _aim_point(g: Vector2, pv: Vector2, pspeed: float, in_car: bool, delta: flo
 		_aim_t -= delta
 		if _aim_t <= 0.0:
 			_aim_t = REPLAN_S
-			var ahead: Vector2 = g + pv.normalized() * clampf(pspeed * 2.6, 18.0, 55.0) * ahead_k
+			var ahead: Vector2 = g + pv.normalized().rotated(cut_angle) * clampf(pspeed * 2.6, 18.0, 55.0) * ahead_k
 			var e: Dictionary = PoliceNav.nearest_edge(ahead)
 			_aim_cache = e["point"] if int(e["a"]) >= 0 else ahead
 		return _aim_cache
+	if role == &"box" and in_car:
+		var f3: Vector3 = goal_car.global_transform.basis.z
+		var bf := Vector2(f3.x, f3.z).normalized()
+		var bs := Vector2(-bf.y, bf.x)
+		var spot_b: Vector2 = g + [bf * 7.0, -bf * 7.0, bs * 5.0, -bs * 5.0][box_slot % 4]
+		return spot_b
 	if role == &"pit" and in_car and pspeed > 4.0:   # the tail of his car, on the side it is already on
 		var dirp: Vector2 = pv.normalized()
 		var perpp := Vector2(-dirp.y, dirp.x)
@@ -473,6 +655,10 @@ func _aim_point(g: Vector2, pv: Vector2, pspeed: float, in_car: bool, delta: flo
 	return g
 
 
+var _line_t: float = 0.0
+var _line_ok: bool = false
+var box_slot: int = 0
+var cut_angle: float = 0.0
 var ahead_k: float = 1.0   # intercept: 1.0 near, ~1.7 farther ahead (a second car blocks later)
 
 

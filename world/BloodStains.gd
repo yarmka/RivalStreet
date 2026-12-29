@@ -114,4 +114,4 @@ static func _make_texture(seed_value: int) -> ImageTexture:
 			var core := clampf((f - 1.0) / 3.0, 0.0, 1.0)
 			var col := Color(0.50, 0.03, 0.03).lerp(Color(0.27, 0.01, 0.02), core)
 			img.set_pixel(x, y, Color(col.r, col.g, col.b, a * 0.94))
-	return ImageTexture.create_from_image(img)
+	return SafeTex.from_image(img)

@@ -14,6 +14,10 @@ func _scan_danger(delta: float) -> void:
 	pass
 
 
+func _scan_cars(delta: float) -> void:
+	pass
+
+
 func _flee_speed(v: float) -> float:
 	return 0.0
 
@@ -32,6 +36,25 @@ func _hop_move(delta: float) -> void:
 
 func _check_displaced() -> void:
 	pass
+
+
+## True when the step from where the body is to `to` would go into something the player built.
+func _build_blocks(to: Vector3) -> bool:
+	if not is_inside_tree() or get_tree().get_node_count_in_group("built_piece") == 0:
+		return false
+	var move: Vector3 = to - global_position
+	move.y = 0.0
+	if move.length_squared() < 1e-8 or move.length_squared() > 25.0:   # not moving, or a teleport
+		return false
+	var space := get_world_3d().direct_space_state
+	var side: Vector3 = move.normalized().cross(Vector3.UP) * BODY_RADIUS
+	for off in [Vector3.ZERO, side, -side]:
+		var from: Vector3 = global_position + off + Vector3.UP * 0.6
+		var q := PhysicsRayQueryParameters3D.create(from, from + move + move.normalized() * BODY_RADIUS, 1)
+		var hit: Dictionary = space.intersect_ray(q)
+		if not hit.is_empty() and (hit["collider"] as Node).is_in_group("built_piece"):
+			return true
+	return false
 
 
 func _hop_join(pick: bool) -> void:

@@ -22,7 +22,6 @@ const LAYOUTS := {
 	"audi": Cars.AUDI.SEATS,
 	"m5": Cars.M5.SEATS,
 	"landcruiser": Cars.LANDCRUISER.SEATS,
-	"camry": Cars.CAMRY.SEATS,
 	"matv": Cars.MATV.SEATS,
 }
 const DEFAULT_LAYOUT := [["driver", 1, 0.0], ["front", -1, 0.0]]

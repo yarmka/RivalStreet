@@ -56,6 +56,8 @@ func set_rooms(rooms: Array) -> void:
 		_rooms_box.add_child(_label("لا توجد رومات على الشبكة حالياً", 26, MUTED))
 		return
 	for r in rooms:
+		if str(r.get("map", "")).ends_with("Test_Lab.tscn") and not PP.is_dev():
+			continue   # admin test map
 		_rooms_box.add_child(_room_card(r))
 	UiFx.attach_buttons(_rooms_box)
 	UiFx.stagger(_rooms_box, 0.07)

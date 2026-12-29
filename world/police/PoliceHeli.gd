@@ -56,7 +56,7 @@ const CLEAR_R: float = 9.0          # m: rotor radius + margin: it keeps this fa
 
 
 static func spawn(parent: Node, near: Vector3) -> PoliceHeli:
-	var ps := load(SCENE) as PackedScene
+	var ps := ResourceTrace.load_res(SCENE) as PackedScene
 	if ps == null:
 		push_warning("PoliceHeli: scene not found " + SCENE)
 		return null
@@ -70,6 +70,7 @@ static func spawn(parent: Node, near: Vector3) -> PoliceHeli:
 	p._pos = near + Vector3(cos(ang), 0.0, sin(ang)) * SPAWN_DIST + Vector3.UP * (ALT + 30.0)   # far away: it flies in, it does not pop up next to him
 	p.real = near
 	p._last = near
+	p.add_to_group("police_heli")   # the minimap shows it
 	parent.add_child(p)
 	p.add_child(h)
 	return p
@@ -96,7 +97,13 @@ func take_damage(amount: float) -> void:
 			_h.visible = false   # the burning wreck is gone, the fire ball and the black smoke stay (HeliDamage._boom_fx)
 
 
+var _gate: AiRate.Gate = AiRate.Gate.new()   # AI rate (see AiRate)
+
+
 func _physics_process(delta: float) -> void:
+	delta = _gate.step(delta)
+	if delta <= 0.0:
+		return
 	var _tm: int = GameMonitor.t0()
 	_physics_process_timed(delta)
 	GameMonitor.t1("PoliceHeli._physics_process", _tm)

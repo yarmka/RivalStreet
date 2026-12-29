@@ -71,7 +71,7 @@ func _build_atlas() -> void:
 		return
 	_a_disc_r = _atlas_rects["disc"]
 	_a_ring_r = _atlas_rects["ring"]
-	_atlas_tex = ImageTexture.create_from_image(atlas)
+	_atlas_tex = SafeTex.from_image(atlas)
 	_atlas_failed = false
 
 
@@ -148,12 +148,14 @@ func _draw_ui() -> void:
 			var font := ThemeDB.fallback_font
 			var fs := int(26.0 * _s)
 			var txt := "%d KMH" % _car_kmh
+			if bike_mode:
+				txt = "%s   %s" % ["N" if _bike_gear == 0 else str(_bike_gear), txt]
 			var tw := font.get_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
 			var tp := _ref_to_screen(Vector2(1577, 133), "r") + Vector2(-tw, 0)
 			_shadow_text(font, tp, txt, fs, Color(1, 1, 1, 0.97))
 		return
 	_draw_joystick()
-	for id in _foot_ids() + (["c_enter"] if car_prompt else []) + (["d_eye"] if drone_ready else []) + (_fold_ids() if _menu_t > 0.01 else []) + (["jump"] if (show_jump_button and not MineState.is_inside()) else []):
+	for id in _foot_ids() + (["c_enter"] if car_prompt else []) + (["d_eye"] if drone_ready else []) + (_fold_ids() if _menu_t > 0.01 else []) + (["jump"] if (show_jump_button and not false) else []):
 		_draw_button(id)
 
 
@@ -209,9 +211,6 @@ func _draw_button(id: String) -> void:
 		var half := rad * 0.95
 		_tex(ctex, "c_" + id, Rect2(pos - Vector2(half, half), Vector2(half, half) * 2.0), Color(1, 1, 1, alpha))
 		return
-	if id == "run" and MineState.is_inside() and not car_mode:
-		_draw_mine_button(pos, rad, alpha, pressed)
-		return
 	var fill := FILL_CAR if (car_mode and id == "phone") else (FILL_LIGHT if (id == "phone" or CAR_LIGHT_IDS.has(id)) else (FILL_CAR if (car_mode or heli_enter) else FILL))
 	if pressed:
 		fill = FILL_PRESSED
@@ -231,23 +230,20 @@ func _draw_button(id: String) -> void:
 	var col := Color(ICON.r, ICON.g, ICON.b, ICON.a * alpha)
 	if id == "run" or id == "crouch":
 		k *= 1.35
+	if id == "c_sig_l" or id == "c_sig_r":
+		var d := -1.0 if id == "c_sig_l" else 1.0
+		var amber := Color(1.0, 0.62, 0.05, col.a)
+		_poly(ip, k, [Vector2(42 * d, 0), Vector2(4 * d, -34), Vector2(4 * d, 34)], amber)
+		_poly(ip, k, [Vector2(6 * d, -14), Vector2(-40 * d, -14), Vector2(-40 * d, 14), Vector2(6 * d, 14)], amber)
+		return
+	if BIKE_IDS.has(id):
+		var font := ThemeDB.fallback_font
+		var label := "+" if id == "c_gup" else ("-" if id == "c_gdown" else ("A" if bike_auto else "M"))
+		var fs := int(rad * 1.0)
+		var tw := font.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
+		c.draw_string(font, pos + Vector2(-tw * 0.5, fs * 0.35), label, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, col)
+		return
 	_draw_icon("h_exit" if heli_enter else id, ip, k, col)
-
-
-## The pickaxe button (the run button inside a cave): same look as the normal buttons (FILL / FILL_PRESSED disc, faint white ring, ICON colour)
-## with a pickaxe pictogram; the icon turns red only while the bag is full.
-func _draw_mine_button(pos: Vector2, rad: float, alpha: float, pressed: bool) -> void:
-	var c := _canvas
-	var full: bool = MineBag.is_full()
-	var fill: Color = FILL_PRESSED if pressed else FILL
-	fill.a *= alpha
-	c.draw_circle(pos, rad, fill, true, -1.0, true)
-	c.draw_arc(pos, rad - 1.0, 0.0, TAU, 64, Color(1, 1, 1, 0.10 * alpha), 2.0 * _s, true)
-	var col: Color = MINE_FULL_COL if full else Color(ICON.r, ICON.g, ICON.b, ICON.a)
-	col.a *= alpha
-	var k: float = rad / 50.0 * 0.78
-	_limb([Vector2(-30, 36), Vector2(24, -24)], pos, k, 8.0, col)                                                     # handle
-	_limb([Vector2(-14, -38), Vector2(10, -44), Vector2(34, -34), Vector2(48, -12)], pos, k, 9.5, col)               # curved pick head
 
 
 ## Thick limb with round joints (used by the little pictogram people).
@@ -360,7 +356,7 @@ func _heli_icon_tex() -> Texture2D:
 	if not _heli_tex_checked:
 		_heli_tex_checked = true
 		if ResourceLoader.exists("res://ui/icons/heli_icon.png"):
-			_heli_tex = load("res://ui/icons/heli_icon.png") as Texture2D
+			_heli_tex = ResourceTrace.load_res("res://ui/icons/heli_icon.png") as Texture2D
 	return _heli_tex
 
 

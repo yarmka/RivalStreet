@@ -21,9 +21,28 @@ global uniform float weather_rain;  // how hard it rains right now (ripples in t
 global uniform float sky_cloud_time;
 global uniform vec3 sky_sun_dir;
 
+uniform sampler2D skyline_tex : filter_linear, repeat_enable;   // the SAME baked city skyline the car paint reflects (DayNightCycle builds it, 256 x 1)
+uniform float skyline_on = 0.0;
 uniform vec3 snow_color : source_color = vec3(0.91, 0.94, 1.0);
 uniform vec3 water_color : source_color = vec3(0.34, 0.36, 0.38);     // damp (not flooded) ground: just darker
-uniform vec3 puddle_color : source_color = vec3(0.34, 0.37, 0.42);     // reflectance of standing water (it mirrors the sky + the baked city skyline, see DayNightCycle): dark body, strong mirror
+uniform vec3 puddle_color : source_color = vec3(0.92, 0.95, 0.98);     // tint of the mirror of standing water: almost white, so the sky, the sun and the skyline show clearly (the water is NOT black any more)
+// Basin map (world/PuddleMap.gd, one texture): R = how much of a basin this spot is (water collects there first), G / B = ground height (16 bit)
+uniform sampler2D basin_tex : filter_linear, repeat_disable;
+uniform sampler2D basin_tex_n : filter_nearest, repeat_disable;
+uniform vec4 basin_rect = vec4(0.0, 0.0, 1.0, 0.0);   // x0, z0, 1 / cell size
+uniform vec2 basin_size = vec2(1.0, 1.0);             // cells in x / z
+uniform float basin_on = 0.0;                         // 1 = the map is built and set
+
+// Snow mask (world/SnowMask.gd, one texture): R = snow may lie here (0 on asphalt / grass), G / B = ground height. Only ground level is masked: roofs, crate tops and bridges keep their snow.
+uniform sampler2D snow_tex : filter_linear, repeat_disable;
+uniform sampler2D snow_tex_n : filter_nearest, repeat_disable;
+uniform vec4 snow_rect = vec4(0.0, 0.0, 1.0, 0.0);   // x0, z0, 1 / cell size
+uniform vec2 snow_size = vec2(1.0, 1.0);             // cells in x / z
+uniform float snow_on = 0.0;                         // 1 = the mask is built and set
+
+// Rings made by wheels / feet that enter a puddle (world/WaterEffects.gd fills them, WeatherController.set_puddle_rings passes them): x, z, age (s), power
+uniform vec4 pd_a[12];
+uniform int pd_count = 0;
 
 varying vec3 w_pos;
 varying vec3 w_nrm;
@@ -81,6 +100,30 @@ vec2 ripples(vec2 p, float t) {
 	return offs;
 }
 
+// Splash rings of vehicles / people in the puddles: xy = normal offset (the wave), z = crest brightness 0..1. Only runs where pd_count > 0.
+vec3 puddle_rings(vec2 p) {
+	vec2 offs = vec2(0.0);
+	float crest = 0.0;
+	for (int i = 0; i < 12; i++) {
+		if (i >= pd_count) {
+			break;
+		}
+		vec4 a = pd_a[i];
+		vec2 dv = p - a.xy;
+		float d = length(dv);
+		float xx = d - (0.15 + a.z * 1.6);   // distance from the ring front (it spreads at 1.6 m/s)
+		float w = 0.10 + 0.10 * a.z;
+		if (abs(xx) > w * 3.0) {
+			continue;
+		}
+		float env = a.w * exp(-a.z * 2.4) * smoothstep(0.0, 0.05, a.z);
+		float g = exp(-xx * xx / (2.0 * w * w));
+		offs += (dv / max(d, 0.001)) * sin(xx * 38.0) * g * env;
+		crest += g * env;
+	}
+	return vec3(offs, crest);
+}
+
 void vertex() {
 	vec3 wn = sg_dir((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz, vec3(0.0, 1.0, 0.0));
 	float up = smoothstep(0.35, 0.85, wn.y);
@@ -113,6 +156,17 @@ void fragment() {
 		float n = fbm3(xz * 1.4);
 		// snow stays on up-facing surfaces; steep ones only get patches
 		float cover_k = smoothstep(0.25, 0.80, up) * mix(0.55, 1.0, flat_k);
+		// where the snow may not lie (asphalt, grass, chosen places): the mask bakes it in; the flat ground level only
+		if (snow_on > 0.5) {
+			vec2 sf = (xz - snow_rect.xy) * snow_rect.z;
+			vec2 suv = clamp((sf + 0.5) / max(snow_size, vec2(1.0)), vec2(0.0), vec2(1.0));
+			float s_in = step(0.0, sf.x) * step(0.0, sf.y) * step(sf.x, snow_size.x - 1.0) * step(sf.y, snow_size.y - 1.0);
+			float s_ok = smoothstep(0.35, 0.65, textureLod(snow_tex, suv, 0.0).r);
+			vec4 sn = textureLod(snow_tex_n, suv, 0.0);
+			float sgy = (sn.g * 255.0 * 256.0 + sn.b * 255.0) / 65535.0 * 220.0 - 60.0;
+			float s_gnd = 1.0 - smoothstep(1.0, 1.6, abs(w_pos.y - sgy));
+			cover_k *= mix(1.0, s_ok, s_gnd * s_in);
+		}
 		float amount = weather_snow * cover_k * 1.25;
 		snow_a = smoothstep(0.05, 0.65, amount + (n - 0.5) * 0.18); // soft film while it builds up: no dark speckles of bare ground
 		// soft grain + drifts so the snow is not a flat white sheet; it is slightly bluish in the hollows
@@ -139,16 +193,29 @@ void fragment() {
 		vec2 q = xz * 0.30;
 		q += 0.9 * vec2(noise2(q * 1.3 + 3.1), noise2(q * 1.3 + 8.7));
 		float nn = fbm3(q);
+		// where is the water going to collect? The basin map tells (lower than the surroundings = puddle first). Reads are textureLod: no derivatives.
+		vec2 bf = (xz - basin_rect.xy) * basin_rect.z;
+		vec2 buv = clamp((bf + 0.5) / max(basin_size, vec2(1.0)), vec2(0.0), vec2(1.0));
+		float in_map = basin_on * step(0.0, bf.x) * step(0.0, bf.y) * step(bf.x, basin_size.x - 1.0) * step(bf.y, basin_size.y - 1.0);
+		float basin = textureLod(basin_tex, buv, 0.0).r;
+		vec4 bn = textureLod(basin_tex_n, buv, 0.0);
+		float gy = (bn.g * 255.0 * 256.0 + bn.b * 255.0) / 65535.0 * 220.0 - 60.0;
+		float g_k = mix(1.0, 1.0 - smoothstep(1.0, 1.6, abs(w_pos.y - gy)), in_map);   // roofs, crate tops, bridges: not at ground level, no puddles
 		// puddles grow with the wetness and, because of the square root, shrink slowly as the ground dries
 		float pw = sqrt(weather_wet);
-		float thr = 0.80 - 0.18 * pw;
-		float puddle = smoothstep(thr, thr + 0.04, nn) * flat_k;
+		// with a map: basins fill first (even in light rain) and the water spreads outwards; ordinary flat ground gets puddles in heavy rain
+		float pv = mix(nn, nn * 0.55 + basin * 0.65, in_map);
+		float thr = mix(0.60 - 0.28 * pw, mix(0.72, 0.22, pw), in_map);   // lower threshold = many more puddles (basins still fill first)
+		float puddle = smoothstep(thr, thr + 0.04, pv) * flat_k * g_k;
 		// a thin, irregular rim of damp ground around every puddle
-		float rim = smoothstep(thr - 0.07, thr, nn) * flat_k;
+		float rim = smoothstep(thr - 0.07, thr, pv) * flat_k * g_k;
 		float wet_dark = (0.12 * weather_wet) * smoothstep(0.30, 0.85, up);
 
 		float wet_alpha = max(wet_dark, rim * 0.45 * weather_wet);
-		wet_alpha = max(wet_alpha, puddle * mix(0.55, 0.92, smoothstep(thr, thr + 0.16, nn)));
+		// clear water: see-through when you look straight down (the ground shows, darkened), a solid mirror at grazing angles (Fresnel)
+		float fres = pow(1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0), 3.0);
+		float pdepth0 = smoothstep(thr, thr + 0.16, pv);
+		wet_alpha = max(wet_alpha, puddle * mix(0.50, 0.95, fres) * mix(0.80, 1.0, pdepth0));
 
 		// puddle ripples (only while it is really raining)
 		float rip_amount = puddle * weather_rain;
@@ -156,16 +223,50 @@ void fragment() {
 		// a little wind wobble on the surface (very soft, slow) so the mirror is alive; stronger while it rains
 		vec2 wob = vec2(noise2(xz * 3.1 + vec2(sky_cloud_time * 0.35, 0.0)), noise2(xz * 3.1 + vec2(7.3, sky_cloud_time * 0.31))) - 0.5;
 		ro += wob * 0.035 * puddle * (0.4 + 0.6 * weather_rain);
+		// wheels / feet that splash in the puddle: expanding rings (bent normal + a lighter crest)
+		float rg_crest = 0.0;
+		if (pd_count > 0 && puddle > 0.02) {
+			vec3 pr = puddle_rings(xz);
+			ro += pr.xy * 0.9 * puddle;
+			rg_crest = clamp(pr.z, 0.0, 1.0) * puddle;
+			wet_alpha = max(wet_alpha, rg_crest * 0.9);
+		}
 		vec3 off_w = vec3(ro.x, 0.0, ro.y);
 		// depth: shallow rim (see-through, ground shows) -> deeper middle (darker, more mirror)
-		float pdepth = smoothstep(thr, thr + 0.16, nn) * flat_k;
+		float pdepth = smoothstep(thr, thr + 0.16, pv) * flat_k * g_k;
 
 		// standing water mirrors the sky: a mid-grey reflective surface, so the sky radiance map shows in it
 		// (a dark albedo would give dead, black patches; the mirror is nearly full strength so the sky is clearly visible)
-		vec3 wcol = mix(water_color, puddle_color * mix(1.0, 0.62, pdepth), puddle);
-		float wrough = mix(0.32, 0.015, puddle);
+		vec3 wcol = mix(water_color, puddle_color * mix(1.0, 0.84, pdepth), puddle);
+		wcol = mix(wcol, vec3(1.0), rg_crest * 0.30);
+		float wrough = mix(0.32, 0.012, puddle);
 		float wspec = mix(0.5, 1.0, puddle);
-		float wmetal = puddle * mix(0.62, 0.80, pdepth);   // a real mirror: the reflection of the sky / skyline is strong, the body underneath is dark
+		float wmetal = puddle * 0.97;   // a bright mirror: it reflects the sky radiance map and the sun's glint (the alpha above makes it see-through)
+
+		// baked skyline in the puddle: the same silhouettes + wall colours as in the car paint (see sky_day_night.gdshader), found with
+		// the mirror direction. Only up-going directions, only inside puddles; added as light so it shows on the dark water.
+		if (skyline_on > 0.5 && puddle > 0.02) {
+			vec3 nw = normalize(vec3(ro.x, 1.0, ro.y));
+			vec3 vw = normalize((INV_VIEW_MATRIX * vec4(VIEW, 0.0)).xyz);
+			vec3 rd = reflect(-vw, nw);
+			if (rd.y > 0.0) {
+				float saz = atan(rd.z, rd.x + 0.00001) / 6.2831853 + 0.5;
+				vec4 sk = textureLod(skyline_tex, vec2(saz, 0.5), 0.0);
+				float top_ang = sk.r * 1.2;
+				float elev = asin(clamp(rd.y, -1.0, 1.0));
+				float bm = (1.0 - smoothstep(top_ang - 0.025, top_ang + 0.012, elev)) * step(0.004, sk.r);
+				vec3 sdir = normalize(sky_sun_dir);
+				vec2 wall_n = -normalize(rd.xz + vec2(0.0001));
+				float facing = clamp(dot(wall_n, normalize(sdir.xz + vec2(0.0001))) * 0.5 + 0.5, 0.0, 1.0);
+				float sun_up = smoothstep(-0.05, 0.25, sdir.y);
+				vec3 base_b = mix(vec3(0.20, 0.23, 0.28), vec3(0.34, 0.37, 0.42), hash21(vec2(floor(saz * 256.0), 3.0)));
+				vec3 lit_b = base_b * (0.30 + 1.15 * facing * sun_up);
+				lit_b = mix(lit_b, vec3(0.50, 0.55, 0.62) * (0.25 + 0.75 * sun_up), (1.0 - sk.g) * 0.55);
+				float win = step(0.55, fract(elev * 70.0)) * step(0.45, fract(saz * 1400.0));
+				lit_b += vec3(1.0, 0.78, 0.45) * win * (1.0 - sun_up) * 0.35 * hash21(floor(vec2(saz * 1400.0, elev * 70.0)));
+				emis += lit_b * bm * puddle * (0.40 + 0.25 * pdepth) * (1.0 - snow_a);
+			}
+		}
 
 		albedo = mix(wcol, albedo, snow_a);
 		rough = mix(wrough, rough, snow_a);

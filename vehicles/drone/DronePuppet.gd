@@ -27,7 +27,7 @@ func _ready() -> void:
 	add_child(_tilt)
 	var model: Node3D = null
 	if ResourceLoader.exists(MODEL):
-		var ps := load(MODEL) as PackedScene
+		var ps := ResourceTrace.load_res(MODEL) as PackedScene
 		if ps != null:
 			model = ps.instantiate() as Node3D
 	if model == null:
@@ -94,7 +94,7 @@ func _process(delta: float) -> void:
 func _make_player(path: String, unit: float, maxd: float) -> AudioStreamPlayer3D:
 	if not ResourceLoader.exists(path):
 		return null
-	var st := load(path) as AudioStream
+	var st := ResourceTrace.load_res(path) as AudioStream
 	if st == null:
 		return null
 	if st is AudioStreamOggVorbis:

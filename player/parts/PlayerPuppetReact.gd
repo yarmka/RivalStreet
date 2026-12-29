@@ -54,6 +54,16 @@ func _puppet_cancel_getup() -> void:
 		_anim_player.speed_scale = 1.0
 
 
+## REMOTE body: one pose packet of the owner's ragdoll (LanNet._rag_pose).
+func puppet_ragdoll_pose(data: PackedByteArray) -> void:
+	if not is_puppet or _ragdoll == null or not (puppet_dead or puppet_fall_state != 0):
+		return
+	if _pose_sync == null:
+		_pose_sync = RagdollPoseSync.new()
+		add_child(_pose_sync)
+	_pose_sync.push(data, _ragdoll.bones.size())
+
+
 ## REMOTE body: its owner was hit / stumbled (LanNet._react). The same spring reaction plays here, from the same numbers.
 func puppet_react(zone: String, dir: Vector3, strength: float) -> void:
 	if not is_puppet or puppet_dead or _mv_hub == null:
@@ -61,6 +71,15 @@ func puppet_react(zone: String, dir: Vector3, strength: float) -> void:
 	var m: Object = _mv_hub.get_module("reaction")
 	if m != null:
 		m.call("play_remote", zone, dir, strength)
+
+
+## Hand / shoulder on a wall, as the owner decided it (LanNet._contact).
+func puppet_contact(flags: int, pl: Vector3, nl: Vector3, pr: Vector3, nr: Vector3) -> void:
+	if not is_puppet or puppet_dead or _mv_hub == null:
+		return
+	var m: Object = _mv_hub.get_module("env_contact")
+	if m != null:
+		m.call("play_remote", flags, pl, nl, pr, nr)
 
 
 func puppet_die(hit_direction: Vector3 = Vector3.ZERO) -> void:
@@ -78,6 +97,7 @@ func puppet_die(hit_direction: Vector3 = Vector3.ZERO) -> void:
 	if _head_look != null:
 		_head_look.active = false
 	if _ragdoll != null:
+		_ragdoll.set_death_muscles()
 		_ragdoll.start(Vector3.ZERO, hit_direction * 40.0)
 
 
@@ -96,7 +116,7 @@ func set_fps_spectator(on: bool) -> void:
 	elif has_meta("_spec_layer"):
 		collision_layer = int(get_meta("_spec_layer"))
 		remove_meta("_spec_layer")
-	controls_locked = on
+	set_lock(&"spectator", on)
 	if health != null:
 		health.invulnerable = on
 
@@ -118,6 +138,8 @@ func puppet_revive() -> void:
 	puppet_dead = false
 	puppet_fall_state = 0
 	_dead = false
+	if _pose_sync != null:
+		_pose_sync.clear()
 	if _ragdoll != null:
 		_ragdoll.stop()
 	puppet_refresh_hitbox()

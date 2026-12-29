@@ -13,7 +13,7 @@ func _update_speed(delta: float) -> void:
 		goal = 0.0
 	if _hit_stun > 0.0:
 		_hit_stun -= delta
-		goal = 0.0
+		goal *= STUN_MOVE   # a hit citizen staggers on (slowed) instead of freezing on the spot
 	if goal > 0.0:
 		goal = _avoid(goal, delta)
 	var brake: float = BRAKE_HARD if _react == React.SURRENDER else BRAKE
@@ -56,7 +56,13 @@ func _apply_transform(delta: float, snap: bool) -> void:
 		_lane_cur = lerpf(_lane_cur, lane_goal, 1.0 - exp(-(DETOUR_RATE if _detour_t > 0.0 else LANE_RATE) * delta))
 	_off = right * _lane_cur
 	var p: Vector2 = NpcPathData.to_world(smp[0]) + _off
-	global_position = Vector3(p.x, NpcPathData.ground_y, p.y)
+	var next := Vector3(p.x, NpcPathData.ground_at(p.x, p.y), p.y)
+	if not snap and _build_blocks(next):
+		_dir = -_dir          # a player's building is on the walking line: turn back
+		_s = fposmod(_s + speed * delta * _dir * 2.0, float(_route["length"])) if _route["closed"] else clampf(_s + speed * delta * _dir * 2.0, 0.0, float(_route["length"]))
+		speed = 0.0
+		return
+	global_position = next
 	_applied_pos = global_position
 	var yaw: float = atan2(d.x, d.y)
 	if snap:

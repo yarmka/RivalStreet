@@ -1,103 +1,140 @@
 extends RefCounted
-const WaterQuery = preload("res://world/WaterQuery.gd")
-## One definition of the waves, used by BOTH the sea shader (world/sea_water.gdshader) and the physics (WaterQuery / SwimController).
-## Every number in WAVES, GROUP_* and PERIOD must match the constants at the top of sea_water.gdshader.
-##
-## The height of the sea at (x, z) is   sum( amp_i * sin(k_i . p - w_i * t + phase_i) ) * group_envelope * swell_amp
-##   * swell     0..1 : how big the waves are (set by SeaController from the weather: clear = small, heavy rain = big)
-##   * wind_dir  unit vector the waves travel along (set from the weather's wind direction)
-##   * group envelope: waves come in sets (a few bigger waves, then a calm spell) - clear weather has strong sets, a storm is rougher everywhere
-## Time is a SHARED clock (the system clock, wrapped by PERIOD) so every player sees the same wave at the same place. All angular
-## speeds are whole multiples of 2*PI/PERIOD, so the wrap is invisible.
+## One definition of the waves for BOTH the shaders (world/ocean.gdshaderinc) and the physics: a baked looping FFT ocean
+## (tools/bake_ocean.py). The CPU reads the very same bytes the GPU draws, so everything floats on the visible waves.
+## Two layers of the same data: 96 m (16 s loop) and 245.76 m (25.6 s loop, longer swell); they never line up = no visible tiling.
+## Shared clock (system time, wrapped by PERIOD), so every player sees the same wave.
 
-const PERIOD: float = 1024.0             # s, the shared clock wraps here (shader: wave_period)
-const G: float = 9.81
-## dir_offset (rad from the wind), wavelength (m), share of the amplitude, phase
-const WAVES: Array[Vector4] = [
-	Vector4(0.00, 38.0, 0.40, 0.7),
-	Vector4(0.35, 23.0, 0.28, 2.1),
-	Vector4(-0.45, 14.0, 0.20, 4.0),
-	Vector4(0.80, 8.5, 0.12, 5.3),
-]
-const GROUP_LEN: float = 180.0           # m between two sets of waves
-const GROUP_SPEED: float = 0.45          # of the wave speed: sets travel slower than single waves (real life)
-const MAX_AMP: float = 0.95              # metres, sum of the waves in a storm (about 2 m from trough to crest at the top of a set)
-const MIN_AMP: float = 0.10              # metres, flat calm
+const N: int = 128
+const FRAMES: int = 64
+const RANGE_H: float = 4.0
+const L1: float = 96.0
+const T1: float = 16.0
+const L2: float = 245.76
+const T2: float = 25.6
+const K2: float = 0.6                    # height of the long layer relative to the short one
+const L3: float = 31.35                  # short wind waves on top
+const T3: float = 9.142857
+const K3: float = 0.30
+const ANG3: float = 0.22
+const ANG1: float = 0.70                 # wave travel direction (rad in x/z), fixed: turning a world-sized tile would make it race
+const ANG2: float = 1.22
+const PERIOD: float = 1024.0
+const MAX_AMP: float = 0.62              # m, standard deviation of the height in a storm (waves about 2 m high)
+const MIN_AMP: float = 0.12
+const DISP_PATH := "res://assets/sea/ocean_disp.bin"
 
-static var swell: float = 0.12           # 0..1
-static var wind_dir: Vector2 = Vector2(0.0, 1.0)   # direction the waves travel (towards the shore, set by SeaController)
-
-const SEA_Y: float = -1.5                # same profile as MapBuilder.height_at() / sea_water.gdshader terrain_h()
+const SEA_Y: float = -1.5                # old sea profile / sea_water.gdshader terrain_h()
 const BEACH_W: float = 28.0
 const FLOOR_Y: float = -16.0
-const WIND_BASE_DEG: float = 40.0        # mean direction the waves travel (degrees in the x/z plane): turn it to aim the swell at your beach
+const WIND_BASE_DEG: float = 40.0
 
-static var _k: PackedFloat32Array = PackedFloat32Array()
-static var _w: PackedFloat32Array = PackedFloat32Array()
-
-
-static func _quant(w: float) -> float:
-	var base: float = TAU / PERIOD
-	return maxf(1.0, roundf(w / base)) * base
-
-
-static func _prepare() -> void:
-	if _k.size() == WAVES.size():
-		return
-	_k.resize(WAVES.size())
-	_w.resize(WAVES.size())
-	for i in range(WAVES.size()):
-		var k: float = TAU / WAVES[i].y
-		_k[i] = k
-		_w[i] = _quant(sqrt(G * k))
-
-
+static var swell: float = 0.45           # 0..1
+static var wind_dir: Vector2 = Vector2(0.765, 0.644)
 static var clock_offset: float = 0.0     # s, host's system clock minus mine (set by LanNet in a room)
+static var _data: PackedByteArray = PackedByteArray()
+static var wake_sample: Callable = Callable()   # (x, z) -> m: the waves of the boat, simulated in C++ (vehicles/boat/BoatWake.gd)
+static var wake_off: bool = false        # the boat itself must not sink into its own wake
+
+
+static func wake_height(x: float, z: float) -> float:
+	if wake_off or not wake_sample.is_valid():
+		return 0.0
+	return float(wake_sample.call(x, z))
+
+
+static func data() -> PackedByteArray:
+	if _data.is_empty():
+		_data = FileAccess.get_file_as_bytes(DISP_PATH)
+		if _data.size() != N * N * FRAMES * 4:
+			push_error("SeaWaves: missing " + DISP_PATH + " (run tools/bake_ocean.py; add *.bin to the export filter)")
+			_data = PackedByteArray()
+			_data.resize(N * N * FRAMES * 4)
+			_data.fill(128)
+	return _data
 
 
 static func now() -> float:
 	return Time.get_unix_time_from_system() + clock_offset
 
 
-## Shared clock in seconds (0 .. PERIOD).
 static func time() -> float:
 	return fposmod(now(), PERIOD)
 
 
 static func amplitude() -> float:
-	return lerpf(MIN_AMP, MAX_AMP, pow(clampf(swell, 0.0, 1.0), 1.15))
+	return lerpf(MIN_AMP, MAX_AMP, pow(clampf(swell, 0.0, 1.0), 1.3))
 
 
-## How strongly the sets show (1 = clear sets and calm spells in between, 0 = every wave the same, storm).
 static func group_depth() -> float:
-	return lerpf(0.62, 0.22, clampf(swell, 0.0, 1.0))
+	return 0.0
 
 
-static func envelope(x: float, z: float, t: float) -> float:
-	_prepare()
-	var kg: float = TAU / GROUP_LEN
-	var wg: float = _quant(sqrt(G * _k[0]) * GROUP_SPEED)
-	var along: float = x * wind_dir.x + z * wind_dir.y
-	var across: float = -x * wind_dir.y + z * wind_dir.x
-	var g: float = 0.5 + 0.5 * sin(kg * along - wg * t + 0.9 * sin(across * 0.013))
-	g = g * g * (3.0 - 2.0 * g)
-	return 1.0 - group_depth() * (1.0 - g)
+static func envelope(_x: float, _z: float, _t: float) -> float:
+	return 1.0
 
 
-## Height of the sea surface above the flat sea level (metres), open water.
+## (height, shift along the layer x, shift along the layer z) in units, trilinear (x, z, time).
+static func _sample(u: float, v: float, ft: float) -> Vector3:
+	var d := data()
+	var fx := fposmod(u, 1.0) * N
+	var fz := fposmod(v, 1.0) * N
+	var ff := fposmod(ft, 1.0) * FRAMES
+	var x0 := int(fx) % N
+	var z0 := int(fz) % N
+	var f0 := int(ff) % FRAMES
+	var tx := fx - floorf(fx)
+	var tz := fz - floorf(fz)
+	var tf := ff - floorf(ff)
+	var x1 := (x0 + 1) % N
+	var z1 := (z0 + 1) % N
+	var out := Vector3.ZERO
+	for i in 2:
+		var base := ((f0 + i) % FRAMES) * N * N
+		var w := tf if i == 1 else 1.0 - tf
+		var a := (base + z0 * N + x0) * 4
+		var b := (base + z0 * N + x1) * 4
+		var c := (base + z1 * N + x0) * 4
+		var e := (base + z1 * N + x1) * 4
+		var wa := (1.0 - tx) * (1.0 - tz) * w
+		var wb := tx * (1.0 - tz) * w
+		var wc := (1.0 - tx) * tz * w
+		var we := tx * tz * w
+		out.x += d[a] * wa + d[b] * wb + d[c] * wc + d[e] * we
+		out.y += d[a + 1] * wa + d[b + 1] * wb + d[c + 1] * wc + d[e + 1] * we
+		out.z += d[a + 2] * wa + d[b + 2] * wb + d[c + 2] * wc + d[e + 2] * we
+	return (out / 255.0 * 2.0 - Vector3.ONE) * RANGE_H
+
+
+## Surface point that starts at rest position (x, z): (world shift x, height, world shift z).
+static func displacement(x: float, z: float, t: float) -> Vector3:
+	var amp := amplitude()
+	var out := Vector3.ZERO
+	for layer in 3:
+		var ang: float = [ANG1, ANG2, ANG3][layer]
+		var ll: float = [L1, L2, L3][layer]
+		var tt: float = [T1, T2, T3][layer]
+		var c := cos(ang)
+		var s := sin(ang)
+		var v := _sample((x * c + z * s) / ll, (-x * s + z * c) / ll, t / tt)
+		var k: float = amp * [1.0, K2, K3][layer]
+		out += Vector3(v.y * c - v.z * s, v.x, v.y * s + v.z * c) * k
+	return out
+
+
 static func height(x: float, z: float) -> float:
 	return height_at(x, z, time())
 
 
+## Height of the surface above the point (x, z): the choppy shift is undone first.
 static func height_at(x: float, z: float, t: float) -> float:
-	_prepare()
-	var base_angle: float = atan2(wind_dir.y, wind_dir.x)
-	var h: float = 0.0
-	for i in range(WAVES.size()):
-		var a: float = base_angle + WAVES[i].x
-		var d := Vector2(cos(a), sin(a))
-		h += WAVES[i].z * sin(_k[i] * (x * d.x + z * d.y) - _w[i] * t + WAVES[i].w)
-	return h * amplitude() * envelope(x, z, t)
+	var qx := x
+	var qz := z
+	var d := displacement(qx, qz, t)
+	for i in 2:
+		qx = x - d.x
+		qz = z - d.z
+		d = displacement(qx, qz, t)
+	return d.y + wake_height(x, z)
 
 
 static func terrain_h(d: float) -> float:
@@ -113,7 +150,6 @@ static func terrain_h(d: float) -> float:
 	return maxf(h, FLOOR_Y)
 
 
-## Waves get smaller in shallow water (same rule as the shader): 0.5 on the beach .. 1.0 in water deeper than 4 m.
 static func shoal(x: float, z: float) -> float:
 	var d: float = WaterQuery.slab_distance(Vector3(x, 0.0, z))
 	if d < 0.0:
@@ -121,19 +157,15 @@ static func shoal(x: float, z: float) -> float:
 	return lerpf(0.5, 1.0, smoothstep(0.3, 4.0, WaterQuery.sea_y - terrain_h(d)))
 
 
-## What WaterQuery.wave_func returns: the wave height at x, z including the shallow-water shrinking.
 static func surface_height(x: float, z: float) -> float:
 	return height(x, z) * shoal(x, z)
 
 
-## Slowly turning wind / wave direction. Deterministic from the shared clock, so every player gets the same one.
 static func update_wind() -> void:
-	var u: float = now()
-	var ang: float = deg_to_rad(WIND_BASE_DEG + 18.0 * sin(TAU * fposmod(u, 2100.0) / 2100.0) + 8.0 * sin(TAU * fposmod(u, 731.0) / 731.0))
+	var ang: float = deg_to_rad(WIND_BASE_DEG)
 	wind_dir = Vector2(cos(ang), sin(ang))
 
 
-## Horizontal slope (dh/dx, dh/dz) by finite differences: used for the push of the water on the swimmer.
 static func slope(x: float, z: float) -> Vector2:
 	var e: float = 0.6
 	var t: float = time()
@@ -141,7 +173,8 @@ static func slope(x: float, z: float) -> Vector2:
 	return Vector2((height_at(x + e, z, t) - h0) / e, (height_at(x, z + e, t) - h0) / e)
 
 
-## Velocity of the water surface going up / down (m/s) at x, z.
 static func vertical_speed(x: float, z: float) -> float:
 	var t: float = time()
 	return (height_at(x, z, t) - height_at(x, z, t - 0.05)) / 0.05
+
+const WaterQuery = preload("res://world/WaterQuery.gd")

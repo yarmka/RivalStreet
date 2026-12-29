@@ -16,6 +16,9 @@ const FILE_DOWN := "res://assets/animations/Getting_Up_1.fbx"
 const CUT: float = 6.05          # seconds of the original clip: standing, before the combat guard is raised
 const BLEND_FROM: float = 4.95   # from here to CUT every bone blends to the idle pose
 const FPS: float = 30.0
+# أول الكليب جسم راقد بدون حركة (مقاس من الـ FBX): نقصه عشان يبدأ يقوم على طول
+const START_UP: float = 1.9
+const START_DOWN: float = 0.85
 const ROOT_MOTION: bool = false
 const MIX_TIME: float = 0.9      # ragdoll pose -> clip pose blend (GetUpBlend)
 
@@ -69,11 +72,11 @@ static func motion_at(clip_name: StringName, t: float) -> Vector2:
 
 
 ## `raw` (already in the target skeleton's bone names, root motion removed) cut at CUT and blended into `idle` frame 0.
-static func finish_clip(raw: Animation, idle: Animation) -> Animation:
+static func finish_clip(raw: Animation, idle: Animation, start: float = 0.0) -> Animation:
 	var out := Animation.new()
-	out.length = CUT
+	out.length = CUT - start
 	out.loop_mode = Animation.LOOP_NONE
-	var frames: int = int(ceil(CUT * FPS))
+	var frames: int = int(ceil((CUT - start) * FPS))
 	for t in raw.get_track_count():
 		var type: int = raw.track_get_type(t)
 		if type != Animation.TYPE_ROTATION_3D and type != Animation.TYPE_POSITION_3D:
@@ -83,18 +86,19 @@ static func finish_clip(raw: Animation, idle: Animation) -> Animation:
 		var nt: int = out.add_track(type)
 		out.track_set_path(nt, path)
 		for f in range(frames + 1):
-			var tm: float = minf(float(f) / FPS, CUT)
+			var tm: float = minf(start + float(f) / FPS, CUT)
+			var at: float = tm - start
 			var w: float = smoothstep(0.0, 1.0, clampf((tm - BLEND_FROM) / (CUT - BLEND_FROM), 0.0, 1.0))
 			if type == Animation.TYPE_ROTATION_3D:
 				var q: Quaternion = raw.rotation_track_interpolate(t, tm)
 				if it >= 0 and w > 0.0:
 					q = q.slerp(idle.rotation_track_interpolate(it, 0.0), w)
-				out.rotation_track_insert_key(nt, tm, q)
+				out.rotation_track_insert_key(nt, at, q)
 			else:
 				var p: Vector3 = raw.position_track_interpolate(t, tm)
 				if it >= 0 and w > 0.0:
 					p = p.lerp(idle.position_track_interpolate(it, 0.0), w)
-				out.position_track_insert_key(nt, tm, p)
+				out.position_track_insert_key(nt, at, p)
 	return out
 
 

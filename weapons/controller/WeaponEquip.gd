@@ -64,7 +64,7 @@ func _select_weapon(id: String) -> void:
 		_pistol_inst.visible = pis
 	if rpg:
 		if _rpg_inst == null:
-			_rpg_inst = RPG_MODEL.instantiate() as Node3D
+			_rpg_inst = (RPG_MODEL.instantiate() as Node3D) if RPG_MODEL != null else Node3D.new()
 			_fade_near_camera(_rpg_inst)
 			_rig.add_child(_rpg_inst)
 			for n in _rpg_inst.find_children("*", "MeshInstance3D", true, false):
@@ -81,7 +81,7 @@ func _select_weapon(id: String) -> void:
 		RpgGrip.apply(_ik)
 	elif akn:
 		if _akm_inst == null:
-			var aps := load(AKM_PATH) as PackedScene
+			var aps := ResourceTrace.load_res(AKM_PATH) as PackedScene
 			if aps == null:
 				push_warning("WeaponController: akm.glb لم يُحمَّل — ارفع الملف على ريبو الأصول (assets/weapons/akm.glb) وافتح المشروع في Godot ليُستورد")
 				_m4_inst.visible = true
@@ -103,7 +103,7 @@ func _select_weapon(id: String) -> void:
 		AkmGrip.apply(_ik)
 	elif uzn:
 		if _uzi_inst == null:
-			var ups := load(UZI_PATH) as PackedScene
+			var ups := ResourceTrace.load_res(UZI_PATH) as PackedScene
 			if ups == null:
 				push_warning("WeaponController: uzi.glb لم يُحمَّل — ارفع الملف على ريبو الأصول وافتح المشروع في Godot ليُستورد")
 				_m4_inst.visible = true
@@ -125,7 +125,7 @@ func _select_weapon(id: String) -> void:
 		UziGrip.apply(_ik)
 	elif sgn:
 		if _shotgun_inst == null:
-			var sps := load(SHOTGUN_PATH) as PackedScene
+			var sps := ResourceTrace.load_res(SHOTGUN_PATH) as PackedScene
 			if sps == null:
 				push_warning("WeaponController: benelli_m4.glb لم يُحمَّل — ارفع الملف على ريبو الأصول وافتح المشروع في Godot ليُستورد")
 				_m4_inst.visible = true
@@ -147,7 +147,7 @@ func _select_weapon(id: String) -> void:
 		ShotgunGrip.apply(_ik)
 	elif snp:
 		if _sniper_inst == null:
-			var raw := SNIPER_MODEL.instantiate() as Node3D
+			var raw: Node3D = (SNIPER_MODEL.instantiate() as Node3D) if SNIPER_MODEL != null else Node3D.new()
 			_sniper_inst = SniperGrip.wrap(raw)
 			_fade_near_camera(_sniper_inst)
 			_rig.add_child(_sniper_inst)
@@ -162,7 +162,7 @@ func _select_weapon(id: String) -> void:
 		SniperGrip.apply(_ik)
 	elif pis:
 		if _pistol_inst == null:
-			var ps := load(BERETTA_PATH) as PackedScene
+			var ps := ResourceTrace.load_res(BERETTA_PATH) as PackedScene
 			if ps == null:
 				push_warning("WeaponController: beretta.glb لم يُحمَّل — افتح المشروع في Godot ليُستورد الملف")
 				_m4_inst.visible = true
@@ -209,7 +209,7 @@ func _select_weapon(id: String) -> void:
 			_ik.main_bone = _m4_main
 			_ik._ready_ids = false
 	_ik.flash = null if rpg else _flash
-	_ik._rest_have = false   # the carried pose is re-derived from the animated hand for the new weapon
+	_ik._rest_have_slots.fill(false)   # the carried pose is re-derived from the animated hand for the new weapon
 	_aiming = false
 	_fire_held = false
 	_reloading = false
@@ -217,7 +217,7 @@ func _select_weapon(id: String) -> void:
 
 
 func equip() -> void:
-	if not _is_puppet and MineState.weapons_locked:
+	if not _is_puppet and false:
 		return   # inside a mining cave: the weapon stays away
 	var owner_body: Node = get_parent()
 	if owner_body != null and owner_body.get("swimming") == true:
@@ -286,7 +286,7 @@ func _update_aim(fp_mode: bool, delta: float) -> void:
 	var yc := float(player.get("_camera_yaw"))
 	var pc := float(player.get("_pitch"))
 	# 0..1 eased progress between low-ready and aiming: the rifle glides up (and back down) instead of snapping.
-	_aim_t = move_toward(_aim_t, 1.0 if _aiming else 0.0, delta / AIM_TRANSITION)
+	_aim_t = move_toward(_aim_t, 1.0 if _aiming else 0.0, delta / float(AIM_TIME.get(weapon_id, AIM_TRANSITION)))
 	var e := _smoother(_aim_t)
 	if fp_mode:
 		_aim_yaw = yc
@@ -316,6 +316,8 @@ func _update_aim(fp_mode: bool, delta: float) -> void:
 		elif _aim_t <= 0.0:
 			_aim_goal_y = body
 		_aim_yaw = lerp_angle(_aim_yaw, lerp_angle(body, _aim_goal_y, e), 1.0 - exp(-lerpf(14.0, 30.0, e) * delta))
+		# السلاح لا يلتف أكثر من ~46° عن اتجاه الجسم (شكلي فقط؛ الرصاص يعتمد على الكاميرا): يمنع اختراق الرأس/الكتف أثناء الجري والدوران.
+		_aim_yaw = body + clampf(angle_difference(body, _aim_yaw), -GUN_MAX_YAW_FROM_BODY, GUN_MAX_YAW_FROM_BODY)
 	var want_p := lerpf(LOW_READY_PITCH, _aim_goal_p, e)
 	_aim_pitch = lerpf(_aim_pitch, want_p, 1.0 - exp(-24.0 * delta))
 	_ik.aim_basis = Basis.from_euler(Vector3(_aim_pitch, _aim_yaw, 0.0))

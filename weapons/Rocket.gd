@@ -5,6 +5,7 @@ extends Node3D
 ## the copy on the other devices (local_authority = false) only flies for show and disappears when the blast arrives.
 ## Use:  var rk = Rocket.new();  rk.setup(muzzle, dir, player.get_rid(), true);  scene.add_child(rk)
 
+const FireFx = preload("res://weapons/FireFx.gd")
 const ExplosionFx = preload("res://weapons/ExplosionFx.gd")
 const BulletFx = preload("res://weapons/BulletFx.gd")
 
@@ -13,9 +14,9 @@ const START_SPEED := 20.0 * SPEED_SCALE
 const MAX_SPEED := 62.0 * SPEED_SCALE
 const ACCEL := 95.0 * SPEED_SCALE
 const IGNITE_DELAY := 0.12     # s after leaving the tube before the motor fires
-const BURN_TIME := 4.2         # s of thrust (was 2.1: the range is 2x now at the same speed); after that the rocket falls
+const BURN_TIME := 5.2         # s of thrust (+1 s: it flies one second longer before it falls)
 const GRAVITY := 9.8
-const MAX_LIFE := 16.0
+const MAX_LIFE := 17.0
 const VISUAL_SCALE := 1.5
 const TRAIL_AABB := AABB(Vector3(-700.0, -700.0, -700.0), Vector3(1400.0, 1400.0, 1400.0))
 
@@ -115,7 +116,10 @@ func _build_trail() -> void:
 	fc.add_point(Vector2(1.0, 0.15))
 	_fire.scale_amount_curve = fc
 	_fire.color_ramp = ExplosionFx._ramp([[0.0, Color(1.0, 0.97, 0.75, 1.0)], [0.35, Color(1.0, 0.55, 0.12, 0.9)], [1.0, Color(0.6, 0.12, 0.02, 0.0)]])
-	_fire.mesh = _quad(0.7, true, true)
+	var flame_quad := QuadMesh.new()
+	flame_quad.size = Vector2.ONE * 0.85
+	flame_quad.material = FireFx.flame_material(true)
+	_fire.mesh = flame_quad
 	_fire.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_fire.visibility_aabb = TRAIL_AABB
 	_trail_root().add_child(_fire)
@@ -141,6 +145,7 @@ func _build_trail() -> void:
 	_smoke.scale_amount_curve = sc
 	_smoke.color_ramp = ExplosionFx._ramp([[0.0, Color(0.9, 0.86, 0.8, 0.6)], [0.15, Color(0.72, 0.71, 0.7, 0.5)], [0.7, Color(0.55, 0.55, 0.56, 0.28)], [1.0, Color(0.5, 0.5, 0.52, 0.0)]])
 	_smoke.mesh = _quad(1.0, false, false)
+	(_smoke.mesh as QuadMesh).material = FireFx.smoke_material(0.0)   # lit by sun / moon, so it follows the time of day by itself
 	_smoke.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_smoke.visibility_aabb = TRAIL_AABB   # big box: the long trail must not be culled once the rocket stops moving
 	_trail_root().add_child(_smoke)
@@ -218,7 +223,7 @@ func _physics_process(delta: float) -> void:
 		_motor = true
 		_fire.emitting = true
 		_smoke.emitting = true
-		_light.light_energy = 3.0
+		_light.light_energy = 3.0 * FireFx.light_mul()
 	if _motor and _age >= IGNITE_DELAY + BURN_TIME:
 		_motor = false
 		_burnt = true
@@ -227,9 +232,9 @@ func _physics_process(delta: float) -> void:
 	if _motor:
 		_speed = minf(_speed + ACCEL * delta, MAX_SPEED)
 		velocity = velocity.normalized() * _speed
-		_glow_mat.albedo_color.a = randf_range(0.65, 1.0)
+		_glow_mat.albedo_color.a = randf_range(0.65, 1.0) * FireFx.glow_mul()
 		_glow.scale = Vector3.ONE * randf_range(0.8, 1.25)
-		_light.light_energy = randf_range(2.4, 3.6)
+		_light.light_energy = randf_range(2.4, 3.6) * FireFx.light_mul()
 	else:
 		velocity.y -= GRAVITY * delta
 		velocity *= 1.0 - 0.04 * delta

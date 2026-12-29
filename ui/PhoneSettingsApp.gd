@@ -5,6 +5,7 @@ extends RefCounted
 const UI = preload("res://ui/UIKit.gd")
 const Icons = preload("res://ui/Icons.gd")
 const PS = preload("res://ui/PhoneSettings.gd")
+const T = preload("res://ui/PhoneTheme.gd")
 
 const PAGES := {
 	"main": "الإعدادات", "display": "الشاشة والخلفية", "home": "الشاشة الرئيسية",
@@ -22,28 +23,21 @@ static func build(phone: Node, root: Control) -> void:
 	_phone = phone
 	_root = root
 	_page = "main"
-	var back := Button.new()
-	back.focus_mode = Control.FOCUS_NONE
-	for st in ["normal", "hover", "pressed", "focus", "disabled"]:
-		back.add_theme_stylebox_override(st, StyleBoxEmpty.new())
-	back.offset_left = _d(10); back.offset_right = _d(58); back.offset_top = _d(30); back.offset_bottom = _d(78)
-	back.pressed.connect(_on_back)
-	root.add_child(back)
-	var arrow := TextureRect.new()
-	arrow.texture = Icons.texture("back")
-	arrow.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	arrow.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	arrow.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	arrow.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	arrow.offset_left = _d(12); arrow.offset_right = -_d(12); arrow.offset_top = _d(12); arrow.offset_bottom = -_d(12)
-	back.add_child(arrow)
-	_title = UI.label(PAGES["main"], _d(22), Color.WHITE, true)
-	_title.anchor_right = 1.0
-	_title.offset_left = _d(66); _title.offset_right = -_d(16); _title.offset_top = _d(38); _title.offset_bottom = _d(74)
+	T.s = float(phone.get("_s"))
+	# header of the design (right to left): back button on the right, page title next to it
+	var back_box := T.panel(T.GLASS, 11.0, T.LINE, 1.0)
+	root.add_child(back_box)
+	T.place(back_box, T.W - 18.0 - 38.0, 30, 38, 38)
+	var arrow := T.glyph("back", 18.0, T.INK, 2.2)
+	back_box.add_child(arrow)
+	T.place(arrow, 10, 10, 18, 18)
+	T.tap(root, T.W - 18.0 - 38.0, 30, 38, 38, _on_back, 11.0)
+	_title = T.label(PAGES["main"], 21, T.INK, true)
 	root.add_child(_title)
+	T.place(_title, 18, 30, T.W - 18.0 - 38.0 - 10.0 - 18.0, 38)
 	_body = Control.new()
 	_body.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	_body.offset_top = _d(92)
+	_body.offset_top = _d(84)
 	root.add_child(_body)
 	_show("main")
 
@@ -157,7 +151,7 @@ static func _page_about(box: VBoxContainer) -> void:
 	var c := _card(box)
 	_info(c, "الاسم", "RivalStreet Phone")
 	_info(c, "الإصدار", "1.0")
-	_info(c, "المحرك", "Godot " + Engine.get_version_info().get("string", "4.7"))
+	_info(c, "المحرك", "Godot " + Engine.get_version_info().get("string", "4.8"))
 	var r := _card(box)
 	_action(r, "close", UI.DANGER, "إعادة ضبط إعدادات الهاتف", "يرجع كل شيء للوضع الافتراضي", func() -> void:
 		PS.reset_all()

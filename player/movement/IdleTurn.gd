@@ -262,7 +262,7 @@ func _blocked(aim_ctx: bool = false) -> bool:
 		return true
 	if not aim_ctx and (_flag("weapon_aim") or _flag("_in_strafe") or float(_p.get("aim_override_t")) > 0.0):
 		return true
-	if float(_p.get("_mine_t")) > 0.0 or float(_p.get("_landing_timer")) > 0.0:
+	if float(_p.get("_landing_timer")) > 0.0:
 		return true
 	if not T.IDLE_TURN_WHEN_ARMED and _armed() and not AnimationCatalog.turn_variants.has("armed_left"):
 		return true   # armed, but the armed clips are not in the project: the old behaviour stays

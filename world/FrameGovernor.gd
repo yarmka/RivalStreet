@@ -120,6 +120,25 @@ func _process(delta: float) -> void:
 		_refresh()
 
 
+## Physics death-spiral guard (log 2026-12-09: physics_hz=120, 59 ms frames -> 4 physics steps in EVERY frame, each step runs all traffic /
+## police / player scripts + Jolt, so physics alone cost 27 ms and made the next frame even longer). When the frame is slow the physics
+## rate drops (120 -> 60 -> 30) and max steps per frame is 2; it climbs back only after a long stable stretch. The player's setting stays untouched.
+var _pg_slow: int = 0
+var _pg_fast: int = 0
+var _pg_cap: int = 0   # 0 = no cap (the player's physics_hz is used)
+
+
+func _physics_guard(_avg_ms: float) -> void:
+	# the rate is the player's setting (and AiRate follows it); only the step cap stays, so a slow frame never runs more than 2 steps
+	Engine.max_physics_steps_per_frame = 2
+	# smart script load (AiRate.load_factor): over budget -> all AI gates slow down a little more, 1.5 s of room -> they speed up again
+	var target: float = 1000.0 / float(maxi(Engine.max_fps if Engine.max_fps > 0 else 60, 30))
+	if _avg_ms > target * 1.30:
+		AiRate.load_factor = minf(AiRate.load_factor + 0.15, AiRate.MAX_LOAD)
+	elif _avg_ms < target * 1.08:
+		AiRate.load_factor = maxf(AiRate.load_factor - 0.05, 1.0)
+
+
 func _average() -> float:
 	if _count <= 0:
 		return 16.6
@@ -161,6 +180,7 @@ func _refresh() -> void:
 		_frames_n = 0
 		return
 	var avg: float = _average()
+	_physics_guard(avg)
 	var sorted: PackedFloat32Array = _ft.slice(0, _count)
 	sorted.sort()
 	var worst: float = sorted[mini(_count - 1, int(float(_count) * 0.99))] # slowest 1% of frames

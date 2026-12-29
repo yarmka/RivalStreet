@@ -29,7 +29,9 @@ func _glitch_guard() -> void:
 	if _dead or car_busy:
 		return
 	var p: Vector3 = global_position
-	var bad: bool = not p.is_finite() or not velocity.is_finite() or p.y < -40.0 or p.length() > 2500.0
+	var map: Node = get_parent().get_node_or_null("Map")
+	var limit: float = float(map.get_meta("world_limit", 2500.0)) if map != null else 2500.0   # big maps set their own
+	var bad: bool = not p.is_finite() or not velocity.is_finite() or p.y < -40.0 or p.length() > limit
 	if not bad:
 		if p.y > -20.0 and (is_on_floor() or swimming):
 			_safe_pos = p
@@ -80,6 +82,10 @@ func _physics_step(delta: float) -> void:
 					_fall_land_t = -1.0
 					if health != null and not health.is_dead and fall_damage_enabled:
 						health.apply_fall(_fall_land_h, _fall_land_v)
+						# head first hurts much more than feet first
+						var head: Variant = _ragdoll.bone_transform("Head") if _ragdoll != null and _ragdoll.active else null
+						if head != null and (_target_skeleton.global_transform * (head as Transform3D).origin).y < _ragdoll.hips_position().y - 0.15 and not health.is_dead:
+							health.take_damage(lerpf(12.0, 60.0, clampf((_fall_land_h - health.safe_fall_height) / 12.0, 0.0, 1.0)))
 						if _fall_land_h >= health.bleed_fall_height:
 							_on_hard_fall()
 			if _fall_knock and _ragdoll != null and _ragdoll.active:
@@ -87,8 +93,8 @@ func _physics_step(delta: float) -> void:
 			_knock_t -= delta
 			_knock_wait += delta
 			if _knock_t <= 0.0:
-				if tumbling and _knock_wait < 6.0:
-					_knock_t = 0.2   # still rolling: wait until the body settles (but never longer than 6 s: he always gets up)
+				if tumbling and _knock_wait < 3.0:
+					_knock_t = 0.2   # still rolling: wait until the body settles (but never longer than 3 s: he always gets up)
 				else:
 					_begin_getup()
 		return
@@ -137,13 +143,6 @@ func _physics_step(delta: float) -> void:
 		sprinting = false
 		jump_pressed = false
 
-	# pickaxe swing (play_mine_swing): the body stands still until the swing is over
-	if _mine_t > 0.0:
-		_mine_t -= delta
-		move_input = Vector2.ZERO
-		running = false
-		sprinting = false
-		jump_pressed = false
 
 	# RPG in hand: walking only, no run / sprint / jump
 	var wpn: Node = get_node_or_null("Weapons")
@@ -284,6 +283,14 @@ func _physics_step(delta: float) -> void:
 			_start_t = 0.0
 		_step_slow = maxf(_step_slow - delta, 0.0)
 		var ground_speed: float = _gait_to_speed(gait) * _speed_turn_factor * smoothstep(START_DELAY, START_DELAY + 0.26, _start_t) * lerpf(1.0, 0.45, clampf(_step_slow / 0.7, 0.0, 1.0)) * WaterFx.speed_factor(self)   # section 4: wading slows
+		# Aiming: side-steps and backwards are capped (realistic, legs no longer sprint sideways); forward keeps run/sprint.
+		var cap_goal: float = 99.0
+		if weapon_aim and not _first_person and _move_dir != Vector3.ZERO:
+			var lm: Vector3 = (global_basis * Basis(Vector3.UP, visual_root.rotation.y - deg_to_rad(model_yaw_degrees))).inverse() * _move_dir
+			cap_goal = lerpf(sprint_speed, AIM_SIDE_SPEED, clampf(absf(lm.x) * 1.4, 0.0, 1.0))
+			cap_goal = lerpf(cap_goal, AIM_BACK_SPEED, clampf(lm.z * 1.6, 0.0, 1.0))
+		_aim_cap = lerpf(_aim_cap, cap_goal, 1.0 - exp(-10.0 * delta))
+		ground_speed = minf(ground_speed, _aim_cap)
 		velocity.x = _move_dir.x * ground_speed
 		velocity.z = _move_dir.z * ground_speed
 	else:

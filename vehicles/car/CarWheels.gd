@@ -151,6 +151,115 @@ func _adopt_hub_parts(rigs: Array, corners: Array, mats: Array) -> void:
 	print("Car: hub parts joined the wheels, rolling ", n_spin, ", caliper ", n_cal)
 
 
+# ───────────── crash: the rubber splits and crumbles ─────────────
+var _tyre_hurt: Array[float] = [0.0, 0.0, 0.0, 0.0]
+var _tyre_orig: Dictionary = {}    # MeshInstance3D -> its untouched mesh
+
+
+## level 0..1: cracks open around one side of the tyre; above ~0.6 chunks of rubber tear out and fall on the road.
+func tyre_break(i: int, level: float) -> void:
+	if i < 0 or i > 3 or _whl[i] == null or _gone[i] or level <= _tyre_hurt[i] + 0.05:
+		return
+	_tyre_hurt[i] = minf(level, 1.0)
+	var spin := (_whl[i] as Dictionary)["spin"] as Node3D
+	var thrown := 0
+	for node in spin.find_children("*", "MeshInstance3D", true, false):
+		var mi := node as MeshInstance3D
+		if mi == null or mi.mesh == null:
+			continue
+		var src: Mesh = _tyre_orig.get(mi, mi.mesh)
+		var to_spin: Transform3D = spin.global_transform.affine_inverse() * mi.global_transform
+		var box: AABB = to_spin * src.get_aabb()
+		if maxf(box.size.y, box.size.z) < _whl_r * 1.5:
+			continue   # hub cap / valve, not the rubber
+		_tyre_orig[mi] = src
+		var am := ArrayMesh.new()
+		for s in src.get_surface_count():
+			var arrays := src.surface_get_arrays(s)
+			var verts: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+			var norms: PackedVector3Array = arrays[Mesh.ARRAY_NORMAL]
+			var idx := PackedInt32Array()
+			if arrays[Mesh.ARRAY_INDEX] != null:
+				idx = arrays[Mesh.ARRAY_INDEX]
+			else:
+				for v in verts.size():
+					idx.append(v)
+			var tris: Array = []
+			for f in range(0, idx.size() - 2, 3):
+				_split_tri(tris, verts[idx[f]], verts[idx[f + 1]], verts[idx[f + 2]], norms[idx[f]], norms[idx[f + 1]], norms[idx[f + 2]], 2)
+			var out_v := PackedVector3Array()
+			var out_n := PackedVector3Array()
+			var torn: Dictionary = {}
+			var rng := RandomNumberGenerator.new()
+			var at := float(i) * 1.9 + 0.7
+			for t in tris:
+				var mid: Vector3 = to_spin * ((t[0] + t[1] + t[2]) / 3.0)
+				var ang := atan2(mid.z, mid.y)
+				var rad := Vector2(mid.y, mid.z).length() / maxf(_whl_r, 0.05)
+				var near := clampf(1.0 - absf(wrapf(ang - at, -PI, PI)) / (0.7 + 1.6 * level), 0.0, 1.0)
+				var cell := int(floorf((ang + rad * 0.8 + mid.x * 7.0) * 6.0)) * 31 + int(floorf(mid.x * 14.0 + ang * 2.0))
+				rng.seed = cell + 977 * i + 100000
+				var h := rng.randf()
+				if rad > 0.72 and level > 0.55 and h < (level - 0.5) * 1.5 * near:
+					if not torn.has(cell):
+						torn[cell] = [PackedVector3Array(), PackedVector3Array()]
+					for c in 3:
+						(torn[cell] as Array)[0].append(mi.global_transform * (t[c] as Vector3))
+						(torn[cell] as Array)[1].append((mi.global_transform.basis.orthonormalized() * (t[3 + c] as Vector3)).normalized())
+					continue
+				var cracked := rad > 0.6 and h < level * 1.4 * near
+				var centre: Vector3 = (t[0] + t[1] + t[2]) / 3.0
+				for c in 3:
+					var v: Vector3 = t[c]
+					if cracked:
+						v = centre + (v - centre) * 0.72   # open split all around the flake
+						v += (t[3 + c] as Vector3) * (h - 0.4 * level) * 0.012
+					out_v.append(v)
+					out_n.append(t[3 + c])
+			if out_v.is_empty():
+				out_v = PackedVector3Array([Vector3.ZERO, Vector3.ZERO, Vector3.ZERO])
+				out_n = PackedVector3Array([Vector3.UP, Vector3.UP, Vector3.UP])
+			var a2: Array = []
+			a2.resize(Mesh.ARRAY_MAX)
+			a2[Mesh.ARRAY_VERTEX] = out_v
+			a2[Mesh.ARRAY_NORMAL] = out_n
+			am.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, a2)
+			am.surface_set_material(am.get_surface_count() - 1, mi.get_active_material(s))
+			var vel := chassis.linear_velocity if chassis != null else Vector3.ZERO
+			for cell in torn:
+				if thrown >= 7:
+					break
+				thrown += 1
+				var away := Vector3(randf_range(-2.0, 2.0), randf_range(1.0, 3.5), randf_range(-2.0, 2.0))
+				CarShards.piece(get_tree().current_scene, (torn[cell] as Array)[0], (torn[cell] as Array)[1], PackedVector2Array(),
+					mi.get_active_material(s), vel * 0.6 + away, chassis)
+		mi.mesh = am
+
+
+static func _split_tri(out: Array, a: Vector3, b: Vector3, c: Vector3, na: Vector3, nb: Vector3, nc: Vector3, depth: int) -> void:
+	if depth <= 0:
+		out.append([a, b, c, na, nb, nc])
+		return
+	var ab := (a + b) * 0.5
+	var bc := (b + c) * 0.5
+	var ca := (c + a) * 0.5
+	var nab := (na + nb).normalized()
+	var nbc := (nb + nc).normalized()
+	var nca := (nc + na).normalized()
+	_split_tri(out, a, ab, ca, na, nab, nca, depth - 1)
+	_split_tri(out, ab, b, bc, nab, nb, nbc, depth - 1)
+	_split_tri(out, ca, bc, c, nca, nbc, nc, depth - 1)
+	_split_tri(out, ab, bc, ca, nab, nbc, nca, depth - 1)
+
+
+func _restore_tyre_rubber() -> void:
+	for mi in _tyre_orig:
+		if is_instance_valid(mi):
+			(mi as MeshInstance3D).mesh = _tyre_orig[mi]
+	_tyre_orig.clear()
+	_tyre_hurt = [0.0, 0.0, 0.0, 0.0]
+
+
 # ───────────── punctured tyres ─────────────
 
 func _tyre_sag(i: int) -> float:   # the corner sits lower on a flat tyre / bare rim (smaller rolling radius, m)
@@ -176,6 +285,16 @@ const GONE_DRAG := 320.0   # N per m/s: the bare hub of a torn-off wheel grinds 
 const CAMBER_MAX := 0.12   # rad: a wheel bent to the limit leans this far in at the top (section 5)
 const TOE_MAX := 0.07      # rad: ... and points in this much (toe-in)
 const BENT_DRAG := 220.0   # N per m/s of extra drag on a wheel bent by a crash (cars section 3)
+
+
+## Where a crash pushed wheel i (car metres).
+func _wheel_shift(i: int) -> Vector3:
+	return _dmg.wheel_shift[i] if _dmg != null and is_instance_valid(_dmg) else Vector3.ZERO
+
+
+## A crash so hard that the car cannot drive any more.
+func _is_crash_wrecked() -> bool:
+	return _dmg != null and is_instance_valid(_dmg) and _dmg.wrecked
 
 
 ## 0..1: how badly a crash bent wheel i (CarDamage.wheel_dmg).
@@ -254,6 +373,7 @@ func wheel_detach(i: int, from_pos: Vector3 = Vector3.ZERO) -> void:
 
 ## New wheels (the car was called again / repaired).
 func _restore_wheels() -> void:
+	_restore_tyre_rubber()
 	for i in 4:
 		if _gone[i]:
 			_gone[i] = false
@@ -274,6 +394,7 @@ func _shed_rubber(i: int) -> void:
 		_shed[j] = true
 		_flat_on[j] = true
 		_flat[j] = 1.0
+		_rim_burst(j)
 		var rig: Dictionary = _whl[j]
 		for c in (rig["spin"] as Node3D).get_children():
 			if String(c.name).begins_with("tire"):   # separate tyre mesh: gone, only the rim stays
@@ -296,6 +417,12 @@ func _fix_tyres() -> void:
 					(c as Node3D).visible = true
 			rig["bare"] = false
 		_shed[i] = false
+		var rsp = _rim_sp[i]
+		if rsp != null and is_instance_valid(rsp):
+			(rsp as CPUParticles3D).emitting = false
+		var rsn = _rim_snd[i]
+		if rsn != null and is_instance_valid(rsn) and (rsn as AudioStreamPlayer3D).playing:
+			(rsn as AudioStreamPlayer3D).stop()
 		var sp = _scrub[i]
 		if sp != null and is_instance_valid(sp) and (sp as AudioStreamPlayer3D).playing:
 			(sp as AudioStreamPlayer3D).stop()
@@ -304,6 +431,7 @@ func _fix_tyres() -> void:
 ## Per frame: the air goes out, the scrub / squeal loop of each flat tyre follows the speed, the rubber is torn off after a while.
 func _update_flat_fx(delta: float) -> void:
 	var spd := _speed() if (_drive or _remote) else 0.0
+	_update_rim_fx(delta)
 	for i in 4:
 		if not _flat_on[i] and _flat[i] <= 0.0:
 			continue
@@ -326,13 +454,177 @@ func _update_flat_fx(delta: float) -> void:
 		if sp == null or not is_instance_valid(sp) or (sp as AudioStreamPlayer3D).stream == null:
 			continue
 		var p3 := sp as AudioStreamPlayer3D
-		var want := clampf((spd - 1.5) / 10.0, 0.0, 1.0) * clampf(_flat[i] * 1.5, 0.0, 1.0) * (1.0 if _shed[i] else 0.8)
+		var want := clampf((spd - 1.5) / 10.0, 0.0, 1.0) * clampf(_flat[i] * 1.5, 0.0, 1.0) * (0.0 if _shed[i] else 0.8)   # a burst tyre has no rubber left: the metal scrape (_update_rim_fx) takes over
 		p3.volume_linear = lerpf(p3.volume_linear, want, 1.0 - exp(-delta * 8.0))
 		p3.pitch_scale = lerpf(0.9, 1.15, clampf(spd / 30.0, 0.0, 1.0))
 		if want > 0.02 and not p3.playing:
 			p3.play()
 		elif want <= 0.02 and p3.volume_linear < 0.01 and p3.playing:
 			p3.stop()
+
+
+# ───────────── burst tyre: bare rim sparks + metal scrape ─────────────
+## When the rubber is gone (_shed) the rim runs on the road: light sparks fly back from behind that wheel (more and faster the faster the car goes),
+## with a metal scrape that follows the speed. The tyre itself leaves no mark / squeal / smoke (CarForces zeroes its skid).
+const RIM_MIN_SPD := 2.5        # m/s: slower than this the rim only drags, no sparks
+const RIM_FULL_SPD := 28.0      # m/s: sparks and scrape at full strength
+var _rim_sp: Array = [null, null, null, null]    # CPUParticles3D sparks per bare rim
+var _rim_snd: Array = [null, null, null, null]   # AudioStreamPlayer3D metal scrape loop per bare rim
+static var _rim_wav: AudioStreamWAV
+
+
+func _make_sparks(one_shot: bool) -> CPUParticles3D:
+	var c := CPUParticles3D.new()
+	c.one_shot = one_shot
+	c.emitting = false
+	c.amount = 28 if one_shot else 36
+	c.lifetime = 0.5 if one_shot else 0.42
+	c.lifetime_randomness = 0.4
+	c.explosiveness = 1.0 if one_shot else 0.0
+	c.local_coords = false
+	c.emission_shape = CPUParticles3D.EMISSION_SHAPE_SPHERE
+	c.emission_sphere_radius = 0.05
+	c.direction = Vector3.UP
+	c.spread = 180.0 if one_shot else 20.0
+	c.initial_velocity_min = 1.5
+	c.initial_velocity_max = 4.0
+	c.gravity = Vector3(0.0, -9.8, 0.0)
+	c.particle_flag_align_y = true   # the streak lies along its flight
+	c.scale_amount_min = 0.6
+	c.scale_amount_max = 1.2
+	var ramp := Gradient.new()
+	ramp.set_color(0, Color(1.0, 0.95, 0.75, 1.0))   # white-yellow hot
+	ramp.add_point(0.35, Color(1.0, 0.6, 0.18, 0.95))
+	ramp.set_color(ramp.get_point_count() - 1, Color(0.6, 0.12, 0.02, 0.0))   # cools to dark red and gone
+	c.color_ramp = ramp
+	var qm := QuadMesh.new()
+	qm.size = Vector2(0.012, 0.075)
+	var m := StandardMaterial3D.new()
+	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	m.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	m.cull_mode = BaseMaterial3D.CULL_DISABLED
+	m.vertex_color_use_as_albedo = true
+	m.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+	m.billboard_keep_scale = true
+	qm.material = m
+	c.mesh = qm
+	c.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	return c
+
+
+## where the rim touches the road (world): under the hub of the drawn wheel
+func _rim_point(i: int) -> Vector3:
+	var st := (_whl[i] as Dictionary)["steer"] as Node3D
+	return st.global_position - global_transform.basis.y * (_whl_r * 0.8)
+
+
+## the bang: a short burst of sparks the moment the rubber tears off
+func _rim_burst(i: int) -> void:
+	if _whl[i] == null or not is_inside_tree():
+		return
+	var c := _make_sparks(true)
+	add_child(c)
+	c.global_position = _rim_point(i)
+	c.direction = global_transform.basis.y
+	c.initial_velocity_max = 5.0
+	c.restart()
+	c.emitting = true
+	get_tree().create_timer(1.2).timeout.connect(func() -> void:
+		if is_instance_valid(c):
+			c.queue_free())
+
+
+## a seamless 1.2 s loop of grinding metal (made by code once, no sound file needed): a rough screech + gritty noise, pulsing like the rim bouncing on the road
+static func _rim_scrape_stream() -> AudioStreamWAV:
+	if _rim_wav != null:
+		return _rim_wav
+	var rate := 22050
+	var n := int(rate * 1.2)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 4711
+	var noise := PackedFloat32Array()
+	noise.resize(n)
+	var lp1 := 0.0
+	var lp2 := 0.0
+	for i in n:   # band-limited noise: (low-pass 1) - (low-pass 2) = grit around 1-3 kHz
+		var w := rng.randf_range(-1.0, 1.0)
+		lp1 += (w - lp1) * 0.45
+		lp2 += (w - lp2) * 0.08
+		noise[i] = lp1 - lp2
+	var xf := int(rate * 0.06)   # cross-fade the end into the start so the loop has no click
+	for i in xf:
+		var t := float(i) / float(xf)
+		noise[n - xf + i] = noise[n - xf + i] * (1.0 - t) + noise[i] * t
+	var data := PackedByteArray()
+	data.resize(n * 2)
+	for i in n:
+		var t := float(i) / float(rate)
+		var screech := sin(TAU * 612.0 * t + 2.0 * sin(TAU * 5.0 * t)) * 0.5 + sin(TAU * 1224.0 * t) * 0.25   # whole cycles in 1.2 s: seamless
+		var pulse := 0.65 + 0.35 * sin(TAU * 15.0 * t)
+		var v := (noise[i] * 1.6 + screech * 0.35) * pulse
+		var q := clampi(int(v * 14000.0), -32768, 32767)
+		data.encode_s16(i * 2, q)
+	var wav := AudioStreamWAV.new()
+	wav.format = AudioStreamWAV.FORMAT_16_BITS
+	wav.mix_rate = rate
+	wav.stereo = false
+	wav.data = data
+	wav.loop_mode = AudioStreamWAV.LOOP_FORWARD
+	wav.loop_begin = 0
+	wav.loop_end = n
+	_rim_wav = wav
+	return wav
+
+
+func _update_rim_fx(delta: float) -> void:
+	var vel := Vector3.ZERO
+	if _drive and chassis != null:
+		vel = chassis.linear_velocity
+	elif _remote:
+		vel = global_transform.basis.z * _rem_spd
+	vel.y = 0.0
+	var s := vel.length()
+	var k := clampf((s - RIM_MIN_SPD) / (RIM_FULL_SPD - RIM_MIN_SPD), 0.0, 1.0)
+	for i in 4:
+		var bare: bool = _shed[i] and not _gone[i] and _whl[i] != null
+		var on: bool = bare and s > RIM_MIN_SPD and _grounded > 0
+		var sp = _rim_sp[i]
+		var sn = _rim_snd[i]
+		if bare and sp == null:
+			var c := _make_sparks(false)
+			add_child(c)
+			_rim_sp[i] = c
+			sp = c
+		if bare and sn == null:
+			var a := AudioStreamPlayer3D.new()
+			a.stream = _rim_scrape_stream()
+			a.bus = GameSfx.bus_name()
+			a.unit_size = 6.0
+			a.max_distance = 70.0
+			a.volume_linear = 0.0
+			((_whl[i] as Dictionary)["steer"] as Node3D).add_child(a)
+			_rim_snd[i] = a
+			sn = a
+		if sp != null and is_instance_valid(sp):
+			var c3 := sp as CPUParticles3D
+			if on:
+				c3.global_position = _rim_point(i)
+				c3.direction = (-vel.normalized() + Vector3.UP * (0.45 + 0.25 * k)).normalized()   # thrown back from behind the tyre, a little up
+				c3.initial_velocity_min = lerpf(1.0, 3.0, k)
+				c3.initial_velocity_max = lerpf(2.2, 7.0, k)
+				if "amount_ratio" in c3:
+					c3.set("amount_ratio", lerpf(0.25, 1.0, k))   # few sparks when slow, more when fast
+			c3.emitting = on
+		if sn != null and is_instance_valid(sn):
+			var p3 := sn as AudioStreamPlayer3D
+			var want := (0.25 + 0.6 * k) if on else 0.0
+			p3.volume_linear = lerpf(p3.volume_linear, want, 1.0 - exp(-delta * 10.0))
+			p3.pitch_scale = lerpf(0.8, 1.35, k)
+			if want > 0.02 and not p3.playing:
+				p3.play()
+			elif want <= 0.02 and p3.volume_linear < 0.01 and p3.playing:
+				p3.stop()
 
 
 ## The point on the ground right under the DRAWN wheel i (the hub of the model's own rim, not the physics ray): where its mark / smoke has to start.
@@ -367,12 +659,18 @@ func _update_wheels(delta: float) -> void:
 		_susp_vis[i] = lerpf(_susp_vis[i], _susp_dy[i], kk)
 		var st: Node3D = rig["steer"]
 		st.position.y = float(rig["rest_y"]) + clampf(_susp_vis[i], -0.30, 0.20) - 0.03 * _flat[i]
+		if not rig.has("rest_xz"):
+			rig["rest_xz"] = Vector2(st.position.x, st.position.z)
+		var moved: Vector3 = _wheel_shift(i)
+		st.position.x = (rig["rest_xz"] as Vector2).x + moved.x
+		st.position.z = (rig["rest_xz"] as Vector2).y + moved.z
 		var fix := front_yaw_fix if bool(rig["front"]) else 0.0
 		var bend: float = 0.0 if _gone[i] else _wheel_bent(i)
 		_bend_vis[i] = lerpf(_bend_vis[i], bend, kk * 0.5)
 		var side := 1.0 if i % 2 == 0 else -1.0   # +X (left) wheels lean their top towards -X: the car's centre
 		var toe := -side * TOE_MAX * _bend_vis[i]
-		st.rotation = Vector3(0.0, ((ack.x if i == 0 else ack.y) if bool(rig["front"]) else 0.0) + toe, side * CAMBER_MAX * _bend_vis[i])
+		var wob: float = _bend_vis[i] * _bend_vis[i]   # a buckled rim wobbles once per turn
+		st.rotation = Vector3(0.0, ((ack.x if i == 0 else ack.y) if bool(rig["front"]) else 0.0) + toe + cos(_whl_ang[i]) * 0.055 * wob, side * CAMBER_MAX * _bend_vis[i] + sin(_whl_ang[i]) * 0.085 * wob)
 		st.visible = not _gone[i]
 		(rig["cal"] as Node3D).rotation.y = fix
 		if _drive:   # driven here: every wheel turns with its own physical spin (burnout / wheelspin / lock-up show on the wheel)

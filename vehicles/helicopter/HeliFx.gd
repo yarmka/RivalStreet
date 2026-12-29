@@ -60,7 +60,7 @@ func _make_fx(parent: Node3D, pos: Vector3, dir: Vector3, black: bool, life: flo
 	smoke.color_ramp = ramp
 	var q := QuadMesh.new()
 	q.size = Vector2(0.55, 0.55)
-	q.material = _fx_material(false)
+	q.material = preload("res://weapons/FireFx.gd").smoke_material(0.0)
 	smoke.mesh = q
 	smoke.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	parent.add_child(smoke)

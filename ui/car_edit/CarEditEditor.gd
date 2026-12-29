@@ -185,7 +185,7 @@ func _sticker_checker() -> ImageTexture:
 			for x in range(16):
 				var dark: bool = ((x >> 3) + (y >> 3)) % 2 == 0
 				img.set_pixel(x, y, Color(0.40, 0.41, 0.44) if dark else Color(0.52, 0.53, 0.56))
-		_stk_chk = ImageTexture.create_from_image(img)
+		_stk_chk = SafeTex.from_image(img)
 	return _stk_chk
 
 

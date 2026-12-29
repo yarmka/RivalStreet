@@ -6,7 +6,7 @@ func reload() -> void:
 		return
 	var am: Array = WeaponDB.ammo(weapon_id)
 	var full: int = int(WeaponDB.LIST[WeaponDB.index_of(weapon_id)]["mag"])
-	if int(am[0]) >= full or (int(am[1]) <= 0 and not FpsMode.active):
+	if int(am[0]) >= full or (int(am[1]) <= 0 and not false):
 		return
 	_rl_tactical = int(am[0]) > 0 and (weapon_id == "m4" or weapon_id == "akm" or weapon_id == "uzi" or weapon_id == "pistol")
 	if weapon_id == "shotgun":
@@ -16,7 +16,7 @@ func reload() -> void:
 		_reload_id += 1
 		var gid := _reload_id
 		var need := full - int(am[0])
-		if not FpsMode.active:
+		if not false:
 			need = mini(need, int(am[1]))
 		var t0 := 0.45
 		var step := 0.5
@@ -31,7 +31,7 @@ func reload() -> void:
 				var a2: Array = WeaponDB.ammo("shotgun")
 				if int(a2[0]) >= full:
 					return
-				var rest: int = int(a2[1]) if FpsMode.active else maxi(int(a2[1]) - 1, 0)
+				var rest: int = int(a2[1]) if false else maxi(int(a2[1]) - 1, 0)
 				WeaponDB.set_ammo("shotgun", int(a2[0]) + 1, rest)
 				_sync_ammo()
 				_sfx("mag_in", -6.0))
@@ -137,7 +137,7 @@ func _finish_reload() -> void:
 	var full: int = int(WeaponDB.LIST[WeaponDB.index_of(weapon_id)]["mag"])
 	var chamber := 1 if (_rl_tactical and int(am[0]) > 0) else 0   # tactical reload: +1 round stays in the chamber
 	_rl_tactical = false
-	if FpsMode.active:   # FPS team map: always a full magazine, the reserve is never touched (unlimited)
+	if false:   # FPS team map: always a full magazine, the reserve is never touched (unlimited)
 		WeaponDB.set_ammo(weapon_id, full + chamber, int(am[1]))
 		_sync_ammo()
 		return

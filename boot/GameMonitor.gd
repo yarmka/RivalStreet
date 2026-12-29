@@ -60,9 +60,12 @@ var _sw_n: int = 0
 
 # ---- scope timers: real microseconds per named function (GameMonitor.t0() before, GameMonitor.t1("Name", t) after) ----
 static var _sc_us: Dictionary = {}
+static var fr_us: Dictionary = {}   # timers of the current frame only (filled while recording)
 static var _sc_n: Dictionary = {}
 static var _sc_max: Dictionary = {}
 static var _sc_frame0: int = 0
+const SPIKE_US := 25000
+static var _spike_last: int = -2000
 
 
 static func t0() -> int:
@@ -71,6 +74,13 @@ static func t0() -> int:
 
 static func t1(scope_name: String, started: int) -> void:
 	var d: int = Time.get_ticks_usec() - started
+	if d >= SPIKE_US and Time.get_ticks_msec() - _spike_last >= 2000:   # names the script behind a sudden stutter
+		_spike_last = Time.get_ticks_msec()
+		push_warning("[SPIKE] %s: %d ms" % [scope_name, int(d / 1000.0)])
+	if d >= ResourceTrace.SLOW_SCOPE_US:
+		ResourceTrace.note_slow(scope_name, d)
+	if PerfLogger.recording_active:
+		fr_us[scope_name] = int(fr_us.get(scope_name, 0)) + d
 	if not _sc_us.has(scope_name):
 		if _sc_us.size() >= SCOPE_MAX:
 			return
@@ -105,8 +115,8 @@ static func scope_report(frame_ms: float) -> String:
 
 
 func _auto_allowed() -> bool:
-	if bool(preload("res://ui/GameSettings.gd").get_value("clean_fps")):
-		return false   # clean FPS test: no census, no render-time measuring
+	if PerfLogger.recording_active:
+		return false   # recording: no census, no render-time measuring
 	if AUTO_CENSUS:
 		return true
 	return bool(preload("res://ui/GameSettings.gd").get_value("perf_log"))
@@ -129,6 +139,7 @@ static func install(host: Node) -> void:
 	_inst.name = "GameMonitor"
 	_inst.process_mode = Node.PROCESS_MODE_ALWAYS
 	host.add_child(_inst)
+	ResourceTrace.install(host)   # who created the nodes / loaded the files behind every hitch (boot/ResourceTrace.gd)
 
 
 func _state() -> String:
@@ -148,7 +159,7 @@ func _texture_check() -> void:
 	for p in ["res://assets/terrain/forest_floor_color.jpg", "res://assets/terrain/rock_color.jpg", "res://assets/terrain/path_color.jpg", "res://assets/terrain/beach_color.jpg"]:
 		if not ResourceLoader.exists(p):
 			continue
-		var t: Texture2D = load(p) as Texture2D
+		var t: Texture2D = ResourceTrace.load_res(p) as Texture2D
 		var img: Image = t.get_image() if t != null else null
 		if img != null and (not img.is_compressed() or not img.has_mipmaps()):
 			bad.append("%s (%s%s)" % [p.get_file(), "uncompressed" if not img.is_compressed() else "compressed", "" if img.has_mipmaps() else ", NO mipmaps"])
@@ -169,6 +180,27 @@ func _node_types() -> Dictionary:
 			var k: String = "%s<%s" % [c.get_class(), pn.rstrip("0123456789")]
 			out[k] = int(out.get(k, 0)) + 1
 	return out
+
+
+var _types_first: Dictionary = {}   # first LOW FPS census: later ones show what GREW since
+
+
+## One tree walk per low-FPS episode (cooldown-limited): the biggest node types, or what grew since the first census.
+func _log_node_types() -> void:
+	var now_t: Dictionary = _node_types()
+	var rows: Array = []
+	var growth: bool = not _types_first.is_empty()
+	for k in now_t:
+		var v: int = int(now_t[k]) - (int(_types_first.get(k, 0)) if growth else 0)
+		if v >= (20 if growth else 50):
+			rows.append([v, k])
+	if not growth:
+		_types_first = now_t
+	rows.sort_custom(func(a, b): return a[0] > b[0])
+	var parts: PackedStringArray = []
+	for i in mini(rows.size(), 14):
+		parts.append("%s %s%d" % [rows[i][1], "+" if growth else "", rows[i][0]])
+	_warn("NODE TYPES", "%s: %s" % ["growth since the first low-FPS census" if growth else "biggest types", ", ".join(parts)])
 
 
 func _node_diff() -> String:
@@ -264,13 +296,13 @@ func _process(delta: float) -> void:
 		request_report("دوري (كل %d ثانية، للمقارنة)" % int(REPORT_EVERY))
 	if _live_t >= LIVE_EVERY:
 		_live_t = 0.0
-		if not bool(preload("res://ui/GameSettings.gd").get_value("clean_fps")):   # the file write would be a hitch inside the measurement
+		if not PerfLogger.recording_active:   # the file write would be a hitch inside the recording
 			ErrorLog.save_live()
 	if _t < SAMPLE:
 		return
 	_t = 0.0
 	var now: float = float(Time.get_ticks_msec()) / 1000.0
-	if not _tex_checked and now > 25.0:
+	if not _tex_checked and now > 25.0 and _auto_allowed():   # get_image() reads textures back = a hitch
 		_tex_checked = true
 		_texture_check()
 	if _worst > HITCH_S:
@@ -283,6 +315,8 @@ func _process(delta: float) -> void:
 		_low_report_t += SAMPLE
 		if _low_secs == LOW_FPS_SECS:
 			_warn("LOW FPS", "under %d fps for %d s" % [LOW_FPS, LOW_FPS_SECS])
+			if _auto_allowed():   # walks the whole tree (11k nodes) = a visible freeze: perf_log only
+				_log_node_types()   # the node-type breakdown goes into the log file itself (it used to need perf_log, and NODE GROWTH never fired while the count kept moving)
 			_low_report_t = 0.0
 			request_report("LOW FPS (fps=%d)" % int(Engine.get_frames_per_second()), true)
 		elif _low_secs > LOW_FPS_SECS and _low_report_t >= REPORT_LOW_EVERY:

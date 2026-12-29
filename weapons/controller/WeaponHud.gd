@@ -115,6 +115,8 @@ func _draw_hud() -> void:
 	_draw_round_button(BTN_AIM, "aim", _aiming, s, al)
 	if _scope_e > 0.5 and weapon_id == "sniper":
 		_draw_scope_controls(s, al)
+	elif _ads_e > 0.5:
+		pass   # first-person sights in the middle: only the weapon, no crosshair / ring
 	elif _aiming and weapon_id == "rpg":
 		_draw_rpg_reticle(_aim_screen(), s, al)
 	elif _aiming and weapon_id == "shotgun":

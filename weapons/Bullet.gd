@@ -5,7 +5,8 @@ extends Node3D
 ## Use:  var b = Bullet.new();  b.setup(muzzle, dir, player.get_rid(), range, speed, callable);  root.add_child(b)
 
 const BulletFx = preload("res://weapons/BulletFx.gd")
-const SEG := 2.4          # visible length of the bullet's line (m)
+const CrowdField = preload("res://world/npc/CrowdField.gd")   # far background walkers have no physics body: the bullet asks the crowd (turns the walker into a real citizen)
+const SEG := 2.5          # visible length of the bullet's line (m): the tail fades out
 
 const POOL_MAX := 96       # recycled bullets kept for reuse (no new nodes / meshes per shot)
 const VISIBLE_MAX := 48    # above this many live bullets the new ones stay invisible (they still fly and hit: gameplay unchanged)
@@ -19,7 +20,7 @@ var _dir := Vector3.FORWARD
 var _from := Vector3.ZERO
 var _owner_rid := RID()
 var _left := 500.0
-var _speed := 210.0
+var _speed := 157.5
 var _on_hit := Callable()
 var _mesh: MeshInstance3D
 var _up := Vector3.UP
@@ -91,11 +92,12 @@ func _ready() -> void:
 	if _mat == null:
 		_mat = StandardMaterial3D.new()
 		_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		_mat.albedo_color = Color(1.0, 1.0, 0.95, 0.95)
+		_mat.albedo_color = Color(1.0, 1.0, 0.95, 1.0)
+		_mat.albedo_texture = BulletFx.tracer_texture()
 		_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 		_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 	_mesh = MeshInstance3D.new()
-	_mesh.mesh = BulletFx.unit_box()
+	_mesh.mesh = BulletFx.tracer_mesh()
 	_mesh.material_override = _mat
 	_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_mesh.visible = _show and _live <= VISIBLE_MAX
@@ -163,6 +165,10 @@ func _physics_process(delta: float) -> void:
 			_q.exclude = skip
 			hit = space.intersect_ray(_q)
 			_q.exclude = _excl
+	# a far background walker (CrowdField) on the way: he becomes a real citizen and the bullet hits his zone (only what is in front of any wall counts)
+	var crowd_hit: Dictionary = CrowdField.bullet_test(self, from, to if hit.is_empty() else (hit["position"] as Vector3))
+	if not crowd_hit.is_empty():
+		hit = crowd_hit
 	if not hit.is_empty():
 		if _on_hit.is_valid():
 			hit["pen_scale"] = _pen_scale

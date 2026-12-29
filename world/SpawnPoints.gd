@@ -4,12 +4,11 @@ extends RefCounted
 ##
 ## Rules (pick):
 ##  1. A point is UNSAFE when a living remote player is closer than SAFE_RADIUS, or a car stands on it (CAR_RADIUS).
-##  2. After a death: the SAFE point that is FARTHEST from the place where the player died.
+##  2. After a death: the SAFE point that is FARTHEST from the place where the player died (island map: markers with meta "random_respawn" -> a random safe point, any city, never the same twice in a row).
 ##  3. Start of a map (no death place): a random SAFE point (a different one each time, never the same one twice in a row).
 ##  4. If every point is unsafe: the point whose nearest enemy is the farthest away.
 ## Markers that live inside a preview SubViewport (map cards in the main menu) are ignored.
 
-const FpsMode = preload("res://world/maps/FpsMode.gd")
 
 const SAFE_RADIUS: float = 40.0
 const CAR_RADIUS: float = 5.0
@@ -29,7 +28,7 @@ static func pick(tree: SceneTree, death_pos: Variant = null) -> Dictionary:
 		pts.append(m)
 	if pts.is_empty():
 		return {}
-	if FpsMode.active:   # FPS team map: fixed red squares, one player per square (side by side), never the same square as someone alive
+	if false:   # FPS team map: fixed red squares, one player per square (side by side), never the same square as someone alive
 		return _pick_fps(tree, pts)
 	var enemies: Array = []
 	for n in tree.get_nodes_in_group("remote_player"):
@@ -56,7 +55,7 @@ static func pick(tree: SceneTree, death_pos: Variant = null) -> Dictionary:
 	var safe: Array = info.filter(func(r): return r[3])
 	var chosen: Array
 	if not safe.is_empty():
-		if death_pos is Vector3:
+		if death_pos is Vector3 and not bool((safe[0][0] as Node3D).get_meta("random_respawn", false)):
 			chosen = safe[0]
 			for r in safe:
 				if r[2] > chosen[2]:

@@ -76,7 +76,7 @@ static func texture_from_bytes(b: PackedByteArray) -> Texture2D:
 	var img := Image.new()
 	if img.load_jpg_from_buffer(b) != OK or img.is_empty():
 		return null
-	return ImageTexture.create_from_image(img)
+	return SafeTex.from_image(img)
 
 
 ## يحمّل صورة من الجهاز، يقصّها مربعة ويصغّرها ويحفظها، ثم يُبلغ اللعبة. يرجع true إذا نجح.
@@ -104,7 +104,7 @@ static func set_avatar_from_path(path: String) -> bool:
 	if img.save_jpg(AVATAR_PATH, 0.85) != OK:
 		return false
 	avatar_bytes = FileAccess.get_file_as_bytes(AVATAR_PATH)
-	avatar = ImageTexture.create_from_image(img)
+	avatar = SafeTex.from_image(img)
 	_notify()
 	return true
 

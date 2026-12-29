@@ -4,12 +4,8 @@ extends CanvasLayer
 const WeaponDB = preload("res://ui/WeaponDB.gd")
 const WeaponWheel = preload("res://ui/WeaponWheel.gd")
 const BuildMenu = preload("res://ui/BuildMenu.gd")
-const FpsMode = preload("res://world/maps/FpsMode.gd")   # FPS team map: no hammer (build) and no phone button
 const UIKit = preload("res://ui/UIKit.gd")
 const Wallet = preload("res://ui/Wallet.gd")
-const MineState = preload("res://world/maps/MineState.gd")
-const MineGear = preload("res://world/maps/MineGear.gd")   # the pickaxe swing (section 7: the run button is the pickaxe button inside a cave)
-const MineBag = preload("res://world/maps/MineBag.gd")
 
 signal button_pressed(id: String)
 signal car_repair_pressed   # the repair button of the car settings panel (vehicles/Car.gd answers: charges the wallet, repairs)
@@ -85,6 +81,11 @@ const CAR_BUTTONS := {
 	"c_lights": [Vector2(1320, 400), 70.0, "r"],
 	"c_hand": [Vector2(1480, 400), 70.0, "r"],
 	"c_back": [Vector2(1180, 250), 58.0, "r"],   # driving: hold = look back (camera swings to the front of the car; vehicles/Car.gd polls car_is_held)
+	"c_gup": [Vector2(1165, 410), 58.0, "r"],     # motorcycle only: gear up
+	"c_gdown": [Vector2(1035, 472), 58.0, "r"],   # motorcycle only: gear down
+	"c_gmode": [Vector2(1035, 345), 46.0, "r"],   # motorcycle only: automatic / manual gearbox
+	"c_sig_l": [Vector2(200, 410), 52.0, "l"],   # motorcycle only: left turn signal
+	"c_sig_r": [Vector2(420, 410), 52.0, "l"],   # motorcycle only: right turn signal
 	"c_aim": [Vector2(1146, 402), 76.0, "r"],   # armored truck only (car_aim_ok): aim / fire the roof machine gun (vehicles/ArmoredTurret.gd polls car_is_held)
 }
 ## ── HELICOPTER HUD (vehicles/Helicopter.gd, active while heli_getout is true) ── measured from the helicopter reference screenshot (1600x720).
@@ -134,7 +135,11 @@ var _prompt_heli: bool = false   # the get-in button belongs to the helicopter: 
 var heli_getout: bool = false   # the helicopter (vehicles/Helicopter.gd) shows only the get-out button of the car HUD
 var car_mode: bool = false
 var car_drive_ui: bool = false
+var bike_mode: bool = false   # الدراجة (MotoSystem): نفس أزرار السيارة بدون إعداداتها
+var bike_auto: bool = true    # قير الدراجة أوتوماتيك (حرف الزر A / M)
+const BIKE_IDS := ["c_gup", "c_gdown", "c_gmode", "c_sig_l", "c_sig_r"]
 var _car_kmh: int = 0
+var _bike_gear: int = 0   # قير الدراجة المعروض جنب السرعة (0 = N)
 ## Car settings (the drop-down under the gear button of the top row). Add a row here and it appears in the list; Car.gd reads car_setting_on(id).
 const CAR_SETTING_ROWS := [{"id": "awd", "label": "دفع رباعي", "info": "عزم أكثر وتفحيط أقل"}]
 ## Extra rows for the armored truck only (car_aim_ok): shown under the 4WD row.

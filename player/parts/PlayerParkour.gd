@@ -1,5 +1,7 @@
 extends "res://player/parts/PlayerAnimUpdate.gd"
 
+var _aim_calm: float = 1.0   # 1 = normal body lean, small while walking / running aimed (see the lean block in the pose layers)
+
 
 ## Distance (m) from the feet to the ground the body will reach, measured at the horizontal position it will have by
 ## then. Returns {} when there is no walkable ground below within `max_depth`.
@@ -305,6 +307,11 @@ func _update_pose_layers(delta: float) -> void:
 			target_roll = accel_side * 0.09 * lean_strength # also covers the sideways lean of a curving path
 			# Lean into the turn itself (follows the swing of the travel direction), scaled by speed.
 			target_roll -= clampf(_move_yaw_rate * 0.012 * speed_ratio, -0.10, 0.10) * turn_lean_strength * lean_strength
+	# Walking / running while aiming: the body leans (forward / sideways) much less, so the torso and the gun on it stay steady
+	var aim_move_goal: float = 0.15 if (weapon_aim and grounded and not _is_crouched and h_velocity.length() > 0.3) else 1.0
+	_aim_calm = lerpf(_aim_calm, aim_move_goal, 1.0 - exp(-8.0 * delta))
+	target_forward *= _aim_calm
+	target_roll *= _aim_calm
 	_prev_gait = gait
 	_update_landing_spring(delta)
 	target_forward += _squat * 0.35 # torso folds forward a little as the knees bend
@@ -313,6 +320,12 @@ func _update_pose_layers(delta: float) -> void:
 	# aiming up (at the sky): the back arches backwards and the head lifts towards the aimed point
 	var aim_up: float = clampf(_pitch, 0.0, 1.3) * _aim_ease   # only while aiming (zoomed)
 	target_forward -= aim_up * AIM_UP_BACK_BEND
+	if weapon_aim and not _is_crouched:
+		# aiming: no lean or knee fold at all, the back stays straight
+		target_forward = minf(-aim_up * AIM_UP_BACK_BEND, 0.0)
+		target_roll = 0.0
+		_lean_forward = minf(_lean_forward, 0.0)
+		_lean_forward_vel = minf(_lean_forward_vel, 0.0)
 	# Slightly under-damped spring: the torso overshoots a hair on a hard stop, then settles.
 	var lean_step: float = minf(delta, 1.0 / 30.0)
 	_lean_forward_vel += (90.0 * (target_forward - _lean_forward) - 13.0 * _lean_forward_vel) * lean_step
@@ -326,7 +339,7 @@ func _update_pose_layers(delta: float) -> void:
 		var character_yaw: float = visual_root.rotation.y - deg_to_rad(model_yaw_degrees)
 		var camera_offset: float = angle_difference(character_yaw, _camera_yaw)
 		target_yaw = clampf(camera_offset * HEAD_YAW_FOLLOW, -HEAD_YAW_MAX, HEAD_YAW_MAX)
-		target_pitch = clampf(_pitch, -0.6, 0.5) * HEAD_PITCH_FOLLOW
+		target_pitch = clampf(_pitch, -0.15 if weapon_aim else -0.6, 0.5) * HEAD_PITCH_FOLLOW
 		target_pitch += aim_up * AIM_UP_HEAD_LIFT
 	var look_blend: float = 1.0 - exp(-5.0 * delta)
 	_look_yaw = lerpf(_look_yaw, target_yaw * head_look_strength, look_blend)

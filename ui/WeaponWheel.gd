@@ -45,6 +45,8 @@ var _canvas: Control
 var _vignette: ColorRect
 var _vmat: ShaderMaterial
 var _swallow_until: int = 0
+var _scale_before: float = -1.0   # 3D scale saved while the background is fully blurred (-1 = not lowered)
+var _scale_low: float = 0.0
 
 
 func _ready() -> void:
@@ -89,9 +91,29 @@ func _process(delta: float) -> void:
 		return
 	_t = move_toward(_t, 1.0 if is_open else 0.0, delta * (7.0 if is_open else 5.0))
 	_vmat.set_shader_parameter("strength", _t * 0.88)
+	# fully open = the background is blurred to 1/8 and darkened: half 3D resolution under it cannot be seen. The HUD is not affected.
+	_low_3d(is_open and _t >= 1.0)
 	if not is_open and _t <= 0.0:
 		visible = false
 	_canvas.queue_redraw()
+
+
+func _low_3d(on: bool) -> void:
+	if on == (_scale_before >= 0.0):
+		return
+	var vp := get_tree().root
+	if on:
+		_scale_before = vp.scaling_3d_scale
+		_scale_low = maxf(_scale_before * 0.5, 0.25)
+		vp.scaling_3d_scale = _scale_low
+	else:
+		if is_equal_approx(vp.scaling_3d_scale, _scale_low):   # changed by someone else meanwhile: keep theirs
+			vp.scaling_3d_scale = _scale_before
+		_scale_before = -1.0
+
+
+func _exit_tree() -> void:
+	_low_3d(false)
 
 
 func _segment_angle(i: int) -> float:

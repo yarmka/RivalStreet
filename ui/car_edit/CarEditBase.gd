@@ -798,7 +798,7 @@ class Wheel extends Control:
 					else:
 						var h := fposmod(atan2(dy, dx) / TAU, 1.0)
 						img.set_pixel(x, y, Color.from_hsv(h, d, 1.0, clampf((1.0 - d) * half, 0.0, 1.0)))
-			_tex = ImageTexture.create_from_image(img)
+			_tex = SafeTex.from_image(img)
 		return _tex
 
 	func _rect() -> Rect2:

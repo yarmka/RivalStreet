@@ -4,7 +4,7 @@ extends "res://ui/main_menu/MenuMultiplayer.gd"
 # ───────────────────────────── المابات ─────────────────────────────
 
 func _discover_maps() -> Array[Dictionary]:
-	var paths: Array[String] = ["res://world/Map.tscn"]
+	var paths: Array[String] = []
 	var dir := DirAccess.open("res://world/maps")
 	if dir:
 		dir.list_dir_begin()
@@ -16,13 +16,9 @@ func _discover_maps() -> Array[Dictionary]:
 					paths.append("res://world/maps/" + f)
 			file = dir.get_next()
 		dir.list_dir_end()
-	# safety net: the FPS team map is always listed, even if the folder scan misses it in an exported build
-	var fps_path := "res://world/maps/Fps_Tdm_Map.tscn"
-	if not paths.has(fps_path) and ResourceLoader.exists(fps_path):
-		paths.append(fps_path)
 	var result: Array[Dictionary] = []
 	for p in paths:
-		var nm := "Free-Roam" if p == "res://world/Map.tscn" else p.get_file().get_basename().replace("_", " ").capitalize()
+		var nm := p.get_file().get_basename().replace("_", " ").capitalize()
 		result.append({"path": p, "name": nm})
 	return result
 
@@ -46,7 +42,7 @@ func _preview_cache_path(path: String) -> String:
 
 
 func _apply_preview(path: String, img: Image) -> void:
-	_previews[path] = ImageTexture.create_from_image(img)
+	_previews[path] = SafeTex.from_image(img)
 	if _cards.has(path):
 		(_cards[path] as MapCard).set_preview(_previews[path])
 
@@ -62,7 +58,7 @@ func _render_previews() -> void:
 	for item in _map_items:
 		var sp := _static_preview_path(str(item.path))
 		if ResourceLoader.exists(sp):
-			var tex := load(sp) as Texture2D
+			var tex := ResourceTrace.load_res(sp) as Texture2D
 			if tex != null:
 				_previews[str(item.path)] = tex
 				if _cards.has(str(item.path)):
@@ -90,7 +86,7 @@ func _render_previews() -> void:
 	for path in missing:
 		if _started or _loading_map or _previews.has(path):
 			return
-		var packed := load(path) as PackedScene
+		var packed := ResourceTrace.load_res(path) as PackedScene
 		if packed == null:
 			continue
 		var vp := SubViewport.new()
@@ -110,7 +106,7 @@ func _render_previews() -> void:
 			var pveg: Node = inst.get_node_or_null("Vegetation")
 			while pveg != null and is_instance_valid(pveg) and pveg.has_signal("built") and not bool(pveg.get("is_built")):
 				await get_tree().process_frame
-		var env := load("res://world/environment.tres") as Environment
+		var env := ResourceTrace.load_res("res://world/environment.tres") as Environment
 		var we := WorldEnvironment.new()
 		we.environment = env
 		vp.add_child(we)
@@ -149,6 +145,7 @@ func _render_previews() -> void:
 func _isolate_world() -> void:
 	var tr := get_tree()
 	tr.call_group("car_system", "stash_all")          # a driver is put out first (Car.force_release), then every car is hidden away
+	tr.call_group("moto_system", "remove_bike")
 	tr.call_group("helicopter_system", "stash_all")   # pilot out, helicopter back to its waiting spot
 	tr.call_group("drone_system", "stash_all")        # drone view closed, drone removed
 	for n in tr.get_nodes_in_group("remote_rocket"):
@@ -161,6 +158,3 @@ func _isolate_world() -> void:
 		pl.car_end(pl.global_position, pl.visual_root.global_rotation.y)
 	tr.call_group("npc_manager", "world_changed")
 	tr.call_group("traffic_manager", "world_changed")
-	var ms = load("res://world/maps/MineState.gd")
-	if ms != null:
-		ms.reset()

@@ -43,7 +43,7 @@ void fragment() {
 }
 """
 
-var _dn: Node
+var _dn: DayNightCycle   # PERF: typed reference (was Node + has_method/call by name every frame)
 var _canvas: Control
 var _glow: GradientTexture2D
 var _ring: GradientTexture2D
@@ -66,7 +66,7 @@ var _excl_at := 0
 
 func _ready() -> void:
 	layer = 4 # above the 3D world, under the vignette (5), HUD (10) and phone (22)
-	_dn = get_parent()
+	_dn = get_parent() as DayNightCycle
 	_glow = _radial(PackedFloat32Array([0.0, 0.15, 0.5, 1.0]), PackedColorArray([Color(1, 1, 1, 1.0), Color(1, 1, 1, 0.55), Color(1, 1, 1, 0.12), Color(1, 1, 1, 0.0)]))
 	_ring = _radial(PackedFloat32Array([0.0, 0.6, 0.8, 0.95, 1.0]), PackedColorArray([Color(1, 1, 1, 0.0), Color(1, 1, 1, 0.0), Color(1, 1, 1, 0.5), Color(1, 1, 1, 0.05), Color(1, 1, 1, 0.0)]))
 	_canvas = Control.new()
@@ -113,12 +113,12 @@ func _physics_process(_delta: float) -> void:
 	if _ray_frame % 3 != 0:
 		return
 	_target = 0.0
-	if _dn == null or not _dn.has_method("sun_direction"):
+	if _dn == null:
 		return
 	var cam: Camera3D = get_viewport().get_camera_3d()
 	if cam == null:
 		return
-	var sd: Vector3 = _dn.call("sun_direction")
+	var sd: Vector3 = _dn.sun_direction()
 	if sd.y < 0.01:
 		return
 	var from: Vector3 = cam.global_position
@@ -145,24 +145,24 @@ func _physics_process(_delta: float) -> void:
 
 func _process(delta: float) -> void:
 	_t += delta
-	if _dn != null and _dn.has_method("fx_quality"):
-		_fx = int(_dn.call("fx_quality"))
+	if _dn != null:
+		_fx = _dn.fx_quality()
 	_vis = lerpf(_vis, _target, 1.0 - exp(-9.0 * delta))
 	if _target > 0.5:
 		var cam: Camera3D = get_viewport().get_camera_3d()
 		if cam != null and _dn != null:
-			var sd: Vector3 = _dn.call("sun_direction")
+			var sd: Vector3 = _dn.sun_direction()
 			_sun_screen = cam.unproject_position(cam.global_position + sd * 1000.0)
 	var vp: Vector2 = get_viewport().get_visible_rect().size
 	var d: float = (_sun_screen - vp * 0.5).length() / (vp.length() * 0.5)
 	var f: float = clampf(1.0 - d, 0.0, 1.0)
 	var sy: float = 0.0
 	if _dn != null:
-		sy = (_dn.call("sun_direction") as Vector3).y
-		_tint = _dn.call("sun_color")
+		sy = _dn.sun_direction().y
+		_tint = _dn.sun_color()
 	var low_fade: float = smoothstep(0.0, 0.06, sy)
-	if _dn != null and _dn.has_method("overcast_amount"):
-		low_fade *= 1.0 - smoothstep(0.1, 0.5, float(_dn.call("overcast_amount"))) # no flare under rain clouds
+	if _dn != null:
+		low_fade *= 1.0 - smoothstep(0.1, 0.5, _dn.overcast_amount()) # no flare under rain clouds
 	_strength = _vis * (0.30 + 0.70 * pow(f, 0.8)) * low_fade
 	_veil = _vis * pow(f, 3.0) * low_fade
 	_canvas.visible = _strength > 0.004

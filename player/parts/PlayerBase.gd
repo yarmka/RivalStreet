@@ -1,4 +1,5 @@
 extends CharacterBody3D
+const FpsTeams = preload("res://world/net/FpsTeams.gd")
 ## الثوابت والمتغيرات والإشارات المشتركة
 
 const BloodStains = preload("res://world/BloodStains.gd")
@@ -8,10 +9,7 @@ const HitBox = preload("res://weapons/HitBox.gd")
 const BulletFx = preload("res://weapons/BulletFx.gd")
 const FootstepController = preload("res://player/FootstepController.gd")
 const SpawnPoints = preload("res://world/SpawnPoints.gd")
-const FpsMode = preload("res://world/maps/FpsMode.gd")
-const FpsIntroTour = preload("res://ui/FpsIntroTour.gd")
 const WeaponDB = preload("res://ui/WeaponDB.gd")
-const FpsTeams = preload("res://world/maps/FpsTeams.gd")
 const Wallet = preload("res://ui/Wallet.gd")
 
 ## The map-entry cinematic (begin_map_intro / play_map_intro) is over and the player has control.
@@ -28,7 +26,6 @@ const StepUpModifier = preload("res://player/StepUpModifier.gd")
 const SwimController = preload("res://player/SwimController.gd")
 const MovementSystem = preload("res://player/MovementSystem.gd")
 const MovementHub = preload("res://player/movement/MovementHub.gd")
-const MoveTransitions = preload("res://player/movement/MoveTransitions.gd")
 
 ## Weapon-free third/first-person controller.
 ## Animations are Mixamo FBX clips (res://assets/animations) built into one library by
@@ -169,10 +166,10 @@ const COYOTE_TIME: float = 0.12
 const JUMP_BUFFER_TIME: float = 0.12
 const ANIMATION_XFADE: float = 0.16
 const FALL_RESET_HEIGHT: float = -35.0
-const RAGDOLL_AIR_LEAD: float = 0.45   # a damaging fall goes limp this many seconds BEFORE touchdown (he lands already in ragdoll)
+const RAGDOLL_AIR_LEAD: float = 0.12   # a damaging fall goes limp this many seconds BEFORE touchdown (he lands already in ragdoll)
 const LANDING_MIN_HOLD: float = 0.12
 const START_DELAY: float = 0.08   # seconds before the body starts to travel after the move input begins
-const FALL_ANIM_MIN_DROP: float = 5.0   # the fall_loop animation starts after this drop (m)
+const FALL_ANIM_MIN_DROP: float = 0.7   # the run / walk clip stops after this drop (m); the air pose is procedural
 const LANDING_IGNORE_FALL: float = 5.0    # falls shorter than this (m) play no landing clip, only a tiny knee dip (the landing clip starts at a 3 m drop)
 const LANDING_HARD_FALL: float = 7.0      # fall height (m) that counts as a full-strength landing
 const LANDING_HARD_SPEED: float = 13.0    # impact speed (m/s) that counts as a full-strength landing
@@ -290,6 +287,10 @@ var _aim_ease: float = 0.0
 var _aim_zoom_t: float = 0.0
 ## Real body speed is scaled by the same turn/mismatch factor as the leg animation (slower while turning).
 var _speed_turn_factor: float = 1.0
+## Aiming with a weapon: top speed by direction (side-steps / backwards are slower than running forward), eased.
+const AIM_SIDE_SPEED := 1.7
+const AIM_BACK_SPEED := 1.1
+var _aim_cap: float = 99.0
 const AIM_FOV_ZOOM := 13.0
 const AIM_ARM_SCALE := 0.74
 const AIM_SHOULDER_ADD := 0.12
@@ -361,10 +362,18 @@ var _blast_vel := Vector3.ZERO   # horizontal shove from explosions / RPG back-b
 var _camera_blur_rect: ColorRect
 var _camera_blur_material: ShaderMaterial
 ## While true the player ignores every control (the pause menu sets it when the game keeps running because other players are in).
-var controls_locked: bool = false
-## Mining: seconds left of the pickaxe swing (clip "mine"). While > 0 the body stands still and the clip owns the animation.
-var _mine_t: float = 0.0
-const MINE_SWING_TIME: float = 0.75   # seconds one swing takes (mine.fbx is 0.9 s: strike in the first 0.14 s, then a slow recovery; played a bit faster)
+# قفل التحكم: كل نظام يقفل ويفك باسمه، والتحكم يرجع فقط لما ما يبقى أي قفل.
+var _control_locks: Dictionary = {}
+var controls_locked: bool:
+	get:
+		return not _control_locks.is_empty()
+
+
+func set_lock(reason: StringName, on: bool) -> void:
+	if on:
+		_control_locks[reason] = true
+	else:
+		_control_locks.erase(reason)
 var _rolling: bool = false
 var _roll_time: float = 0.0
 var _roll_dir: Vector3 = Vector3.FORWARD
@@ -394,7 +403,6 @@ var _fk_cool: float = 0.0
 var _fall_land_t: float = -1.0       # ragdoll started in the AIR: seconds left until the predicted touchdown (-1 = none pending)
 var _fall_land_h: float = 0.0        # predicted fall height (m) of that touchdown
 var _fall_land_v: float = 0.0        # predicted impact speed (m/s)
-var _knock_locked: bool = false     # controls_locked was set by the knock (and is released by it)
 var _knock_fp: bool = false         # was in first person before the fall
 var _car_hit_ms: int = 0
 var _getup_active: bool = false          # the get-up clip is playing (local: _knocked stays true meanwhile)
@@ -403,7 +411,10 @@ var _getup_clip: StringName = &""
 var _getup_len: float = 0.0
 var _getup_prev: Vector2 = Vector2.ZERO
 var _getup_blend: GetUpBlend
+var _phys_getup: PhysicalGetUp
+var _getup_tries: int = 0
 var _ctrl_ramp: float = 1.0               # control comes back gradually after a get-up (0 -> 1)
+var _pose_sync: RagdollPoseSync   # remote bodies only
 var _puppet_getup_token: int = 0
 var _puppet_getup_end_ms: int = -100000
 var puppet_fall_state: int = 0   # LanNet.FALL_* of this remote body (0 standing, 1 ragdoll, 2/3 getting up)
@@ -446,6 +457,8 @@ var _invuln_stuck_t: float = 0.0
 
 ## Curbs and small ledges up to STEP_UP_HEIGHT are walked up without jumping; anything higher needs a jump.
 const STEP_UP_HEIGHT: float = 0.45
+## Steepest ground (degrees) the player can still walk up. Godot's default is 45; steeper ground counts as a wall.
+const SLOPE_CLIMB_MAX_DEG: float = 65.0
 const STAIR_MAX_RISE: float = 0.3      # a rise up to this is a stair tread (a kerb / crate is higher and keeps the old glide)
 const STAIR_VISUAL_LAG: float = 0.1     # most the drawn body / camera may stay below the real body while climbing stairs
 const STAIR_CHAIN_TIME: float = 0.5

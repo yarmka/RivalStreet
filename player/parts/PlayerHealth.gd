@@ -24,6 +24,11 @@ func bullet_hit(amount: float, hit_direction: Vector3, zone: String = "chest") -
 ## Authority: this device decides the result for its own body (damage, ragdoll, control lock) and tells everybody with LanNet.send_fall().
 ## amount = damage the attacker calculated, impulse = push direction * strength, speed = car speed (m/s).
 func vehicle_hit(amount: float, impulse: Vector3, speed: float) -> void:
+	if has_meta("on_bike") and not _dead and not is_puppet:   # راكب دراجة: السيارة تطيّحه
+		var ms := get_tree().get_first_node_in_group("moto_system")
+		if ms != null and bool(ms.call("rammed", amount, impulse, speed)):
+			_car_hit_ms = Time.get_ticks_msec()
+			return
 	if _dead or health == null or is_puppet or car_busy or health.invulnerable:
 		return
 	var now := Time.get_ticks_msec()
@@ -51,6 +56,33 @@ func vehicle_hit(amount: float, impulse: Vector3, speed: float) -> void:
 		_begin_knock(launch, push, lerpf(2.5, 5.0, sev))
 
 
+## طار من الدراجة: راقدول بسرعة الصدمة، الضرر حسب قوتها (يموت إذا كانت قاتلة)، وصدمات الأرض بعدها تزيد.
+func moto_throw(amount: float, launch: Vector3, push: Vector3) -> void:
+	if _dead or health == null or is_puppet:
+		return
+	var dir := Vector3(launch.x, 0.0, launch.z).normalized()
+	if not health.invulnerable:
+		BulletFx.blood(get_tree().current_scene, global_position + Vector3(0.0, 1.1, 0.0), dir)
+		if amount >= health.health:
+			var lan: Node = get_tree().get_first_node_in_group("lan_net")
+			if lan != null:
+				lan.call("send_fall", 1, launch, push)
+			velocity = launch          # راقدول الموت يطير بنفس السرعة
+			take_damage(amount, dir * 3.0)
+			return
+		take_damage(amount, dir)
+		if health.is_dead:
+			return
+		if amount > 30.0:
+			health.start_bleeding(8.0 + amount * 0.15, 0.3 + amount * 0.004)
+	if not _knocked:
+		_fall_knock = true
+		_bail_soft = true              # الزحطة تخدش، والارتطام بعمود أو جدار يضر
+		_fk_prev_p = Vector3.ZERO
+		_fk_prev_v = Vector3.ZERO
+		_begin_knock(launch, push, clampf(2.5 + launch.length() * 0.08, 2.5, 5.5))
+
+
 func is_down() -> bool:
 	return _knocked
 
@@ -61,9 +93,7 @@ func _begin_knock(launch: Vector3, push: Vector3, secs: float) -> void:
 	_knock_wait = 0.0
 	_rolling = false
 	_knock_fp = _first_person
-	if not controls_locked:
-		controls_locked = true
-		_knock_locked = true
+	set_lock(&"knock", true)
 	velocity = Vector3.ZERO
 	_blast_vel = Vector3.ZERO
 	collision_shape.set_deferred("disabled", true)
@@ -78,7 +108,17 @@ func _begin_knock(launch: Vector3, push: Vector3, secs: float) -> void:
 	_update_first_person_fade()
 	_target_spring_length = clampf(_cam_distance * 1.3, 1.3, DEATH_CAMERA_DISTANCE)   # knocked down: the camera stays close
 	if _ragdoll != null:
+		var motor: Object = _mv_hub.get_module("motor") if _mv_hub != null and _mv_hub.is_enabled("motor") else null
+		if motor != null:   # HumanMotorController decides how this body takes the fall
+			var plan: Dictionary = motor.call("plan_fall", launch, secs)
+			_ragdoll.set_muscles(plan["tone"], plan["rest"], plan["fade"])
+			_ragdoll.set_brace(plan["brace"])
+			_knock_t = plan["down_secs"]
+		else:
+			_ragdoll.set_knock_muscles()
+			_ragdoll.set_brace(1.0)
 		_ragdoll.start(launch, push)
+	_knock_t = clampf(_knock_t * 0.45, 0.8, 1.8)   # ما يطوّل على الأرض
 	get_tree().call_group("lan_net", "send_fall", 1, launch, push)   # everybody sees the same fall
 
 
@@ -107,7 +147,11 @@ func _tick_fall_impacts(delta: float) -> bool:
 	return v.length() > 1.5
 
 
+const MT = preload("res://player/movement/MovementTuning.gd")
 const GETUP_SPEED: float = 1.9   # get-up clip playback speed (1.0 = original, was too slow)
+
+
+var _getup_rate: float = GETUP_SPEED   # this get-up: slower for a tired / hurt body
 
 
 func _begin_getup() -> void:
@@ -122,6 +166,9 @@ func _begin_getup() -> void:
 		_end_knock()
 		return
 	var anim: Animation = _anim_player.get_animation(clip)
+	if MT.GETUP_PHYSICAL and _getup_tries < MT.GETUP_PHYS_TRIES:
+		_begin_physical_getup(up, anim)
+		return
 	var hips_y: float = _ragdoll.hips_position().y
 	_ensure_getup_blend()
 	_getup_blend.capture(_target_skeleton, _ragdoll)
@@ -132,21 +179,83 @@ func _begin_getup() -> void:
 	_getup_blend.arm(_target_skeleton, GetUpData.MIX_TIME, anim, 1.0)
 	_getup_active = true
 	_getup_t = 0.0
+	ActionGuard.watch(self, "player_getup",
+		func() -> bool: return _getup_active and not _dead,
+		func() -> float: return _getup_t, 2.0,
+		func(_n: int) -> void: _end_knock(true))
 	_getup_clip = clip
 	_getup_len = anim.length
 	_getup_prev = Vector2.ZERO
-	_anim_player.speed_scale = GETUP_SPEED
+	var motor: Object = _mv_hub.get_module("motor") if _mv_hub != null and _mv_hub.is_enabled("motor") else null
+	_getup_rate = GETUP_SPEED * (float(motor.call("getup_speed_scale")) if motor != null else 1.0)
+	_anim_player.speed_scale = _getup_rate
 	_anim_player.active = true
 	_anim_player.play(clip)
 	_anim_player.advance(0.0)                    # the first frame of the clip is applied NOW, not one frame later
-	get_tree().call_group("lan_net", "send_fall", 2 if up else 3, Vector3.ZERO, Vector3.ZERO, visual_root.global_rotation.y, anim.length / GETUP_SPEED)
+	get_tree().call_group("lan_net", "send_fall", 2 if up else 3, Vector3.ZERO, Vector3.ZERO, visual_root.global_rotation.y, anim.length / _getup_rate)
+
+
+## The ragdoll stays on; PhysicalGetUp moves it along the clip.
+func _begin_physical_getup(up: bool, anim: Animation) -> void:
+	var shift: Vector3 = GetUpData.align(_target_skeleton, visual_root, _ragdoll, anim)
+	var hips: Vector3 = _ragdoll.hips_position()
+	var rel: Transform3D = global_transform.affine_inverse() * _target_skeleton.global_transform
+	var at := Vector3(global_position.x + shift.x, hips.y - 0.15, global_position.z + shift.z)
+	var skip: Array[RID] = []
+	for pb in _ragdoll.bones:
+		skip.append(pb.get_rid())
+	var q := PhysicsRayQueryParameters3D.create(Vector3(at.x, hips.y + 0.3, at.z), Vector3(at.x, hips.y - 1.5, at.z), 1, skip)
+	var hit: Dictionary = get_world_3d().direct_space_state.intersect_ray(q)
+	if not hit.is_empty():
+		at.y = (hit["position"] as Vector3).y
+	var motor: Object = _mv_hub.get_module("motor") if _mv_hub != null and _mv_hub.is_enabled("motor") else null
+	var scale_: float = float(motor.call("getup_speed_scale")) if motor != null else 1.0
+	_getup_rate = GETUP_SPEED * scale_
+	if _phys_getup == null:
+		_phys_getup = PhysicalGetUp.new()
+	_phys_getup.begin(_ragdoll, anim, Transform3D(global_basis, at) * rel, scale_)
+	_getup_active = true
+	_getup_t = 0.0
+	_getup_len = anim.length
+	# dur 0 = physical get-up: the others keep their ragdoll and follow my pose stream instead of playing the clip
+	get_tree().call_group("lan_net", "send_fall", 2 if up else 3, Vector3.ZERO, Vector3.ZERO, visual_root.global_rotation.y, 0.0)
+
+
+func _tick_physical_getup(delta: float) -> void:
+	var result: int = _phys_getup.step(delta, _getup_rate)
+	_getup_t = _phys_getup.time
+	global_position = _ragdoll.hips_position()   # the camera follows the body
+	if result == PhysicalGetUp.Result.FAILED:
+		_getup_active = false
+		_getup_tries += 1
+		_knock_t = 0.4
+		_knock_wait = 0.0
+		get_tree().call_group("lan_net", "send_fall", 1, Vector3.ZERO, Vector3.ZERO)
+	elif result == PhysicalGetUp.Result.DONE:
+		var hips: Vector3 = _ragdoll.hips_position()
+		var goal: Vector3 = _phys_getup.target_hips()
+		var root: Vector3 = (_phys_getup._xf * (global_transform.affine_inverse() * _target_skeleton.global_transform).affine_inverse()).origin
+		root += Vector3(hips.x - goal.x, 0.0, hips.z - goal.z)
+		_ensure_getup_blend()
+		_getup_blend.capture(_target_skeleton, _ragdoll)
+		_phys_getup.active = false
+		_ragdoll.stop()
+		global_position = root
+		reset_physics_interpolation()   # one-step jump from hips height to the floor: do not slide it
+		_pi_prev = root
+		_pi_curr = root
+		_end_knock(true)
+		_getup_blend.arm(_target_skeleton, 0.35)
 
 
 func _tick_getup(delta: float) -> void:
 	if _dead:
 		_cancel_getup()
 		return
-	_getup_t += delta * GETUP_SPEED
+	if _phys_getup != null and _phys_getup.active:
+		_tick_physical_getup(delta)
+		return
+	_getup_t += delta * _getup_rate
 	velocity = Vector3.ZERO
 	var m: Vector2 = GetUpData.motion_at(_getup_clip, minf(_getup_t, _getup_len))
 	var d: Vector2 = m - _getup_prev
@@ -162,6 +271,8 @@ func _cancel_getup() -> void:
 	if not _getup_active:
 		return
 	_getup_active = false
+	if _phys_getup != null:
+		_phys_getup.release()
 	if _getup_blend != null:
 		_getup_blend.disarm()
 	if _anim_player != null:
@@ -175,6 +286,9 @@ func _end_knock(from_getup: bool = false) -> void:
 	_knocked = false
 	_fall_knock = false
 	_bail_soft = false
+	_getup_tries = 0
+	if _phys_getup != null:
+		_phys_getup.active = false   # the ragdoll is stopped below
 	_fk_prev_p = Vector3.ZERO
 	_fall_land_t = -1.0
 	_getup_active = false
@@ -188,9 +302,7 @@ func _end_knock(from_getup: bool = false) -> void:
 		at = _ragdoll.hips_position()
 		_ragdoll.stop()
 	collision_shape.disabled = false             # enabled BEFORE placing so the floor snap finds the ground
-	if _knock_locked:
-		controls_locked = false
-		_knock_locked = false
+	set_lock(&"knock", false)
 	if from_getup:
 		velocity = Vector3.ZERO
 		apply_floor_snap()
@@ -209,7 +321,7 @@ func _end_knock(from_getup: bool = false) -> void:
 	_update_first_person_fade()
 	_target_spring_length = _cam_distance
 	_refresh_camera_mode_values()
-	get_tree().call_group("lan_net", "send_fall", 0, Vector3.ZERO, Vector3.ZERO)
+	get_tree().call_group("lan_net", "send_fall", 0, Vector3.ZERO, Vector3.ZERO, visual_root.global_rotation.y)
 
 
 ## Shove from an explosion or from the RPG's own back-blast (m/s). Horizontal part decays in about half a second.
@@ -291,9 +403,12 @@ func _on_died(hit_direction: Vector3) -> void:
 	death_cam_anchor = null
 	_cancel_getup()
 	_knocked = false
-	if _knock_locked:
-		controls_locked = false
-		_knock_locked = false
+	_fall_knock = false   # حالة السقوط ما تنتقل للحياة الجديدة
+	_bail_soft = false
+	_fall_land_t = -1.0
+	_fk_prev_p = Vector3.ZERO
+	_fk_prev_v = Vector3.ZERO
+	set_lock(&"knock", false)
 	_stop_fall_scream(0.05)
 	GameSfx.play(self, "player_death")
 	_death_position = global_position
@@ -316,5 +431,6 @@ func _on_died(hit_direction: Vector3) -> void:
 	_target_spring_length = DEATH_CAMERA_DISTANCE
 	_update_first_person_fade()
 	if _ragdoll != null:
+		_ragdoll.set_death_muscles()
 		_ragdoll.start(carried, hit_direction * 40.0)
 	get_tree().call_group("lan_net", "local_died", hit_direction)

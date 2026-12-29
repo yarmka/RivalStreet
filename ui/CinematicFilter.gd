@@ -117,7 +117,7 @@ static func _bake(k: float) -> ImageTexture:
 			var a: float = 1.0 - (1.0 - a1) * (1.0 - v)
 			var m: float = a1 * (1.0 - v) / maxf(a, 0.0001)
 			img.set_pixel(x, y, Color(lift.r * m, lift.g * m, lift.b * m, a))
-	return ImageTexture.create_from_image(img)
+	return SafeTex.from_image(img)
 
 
 func _process(delta: float) -> void:

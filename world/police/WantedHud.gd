@@ -1,4 +1,5 @@
 extends Control
+const TreeFind = preload("res://world/TreeFind.gd")
 ## Six stars (no plate, no outline) arranged in a CIRCLE (a ring, evenly spaced) just under the health bar of the minimap panel (top-left).
 ## Lit stars = the wanted level (clockwise from the top); they blink while the police lost you (nobody saw you for BLINK_AFTER s:
 ## the cooldown is running). A star pops when it lights up. The ring follows the health strip's real on-screen position and scale
@@ -44,7 +45,7 @@ func _process(delta: float) -> void:
 ## Finds the health strip of the minimap and puts the ring right under it (centred on the strip).
 func _locate() -> void:
 	if _strip == null or not is_instance_valid(_strip):
-		var mm: Node = get_tree().root.find_child("Minimap", true, false)
+		var mm: Node = TreeFind.find(get_tree(), "Minimap")
 		_strip = mm.get_node_or_null("HealthStrip") as Control if mm != null else null
 	if _strip == null or not _strip.is_inside_tree():
 		_center = FALLBACK_CENTER

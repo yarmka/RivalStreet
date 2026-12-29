@@ -7,7 +7,7 @@ func _ready() -> void:
 	_load_tune()
 	# Beretta GLB is read in a background thread from the start, so the first time it is selected there is no load hitch.
 	if ResourceLoader.exists(BERETTA_PATH):
-		ResourceLoader.load_threaded_request(BERETTA_PATH)
+		ResourceTrace.threaded_request(BERETTA_PATH)
 	_is_puppet = bool(player.get("is_puppet"))
 	if _is_puppet:
 		_build()
@@ -52,7 +52,7 @@ func _build() -> void:
 	_rig.top_level = true
 	_rig.visible = false
 	add_child(_rig)
-	var inst := MODEL.instantiate() as Node3D
+	var inst: Node3D = (MODEL.instantiate() as Node3D) if MODEL != null else Node3D.new()
 	_rig.add_child(inst)
 	for n in inst.find_children("*", "MeshInstance3D", true, false):
 		var mi := n as MeshInstance3D
@@ -87,6 +87,11 @@ func _build() -> void:
 	_m4_main = _ik.main_bone
 	_ik.active = false
 	skel.add_child(_ik) # بعد HeadLook ليأخذ الذراعان الأولوية
+	var still: SkeletonModifier3D = (load("res://player/movement/UpperStillModifier.gd") as GDScript).new()
+	still.name = "UpperStill"
+	still.set("player", player)
+	skel.add_child(still)
+	skel.move_child(still, _ik.get_index())   # before the arm IK: the weapon is placed on the calm torso
 	_ov = PoseOverlay.new()
 	_ov.name = "PoseOverlay"
 	skel.add_child(_ov)

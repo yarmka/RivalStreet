@@ -13,7 +13,6 @@ const PROFILES := {
 	"audi": Cars.AUDI.PROFILE,
 	"m5": Cars.M5.PROFILE,
 	"landcruiser": Cars.LANDCRUISER.PROFILE,
-	"camry": Cars.CAMRY.PROFILE,
 	"matv": Cars.MATV.PROFILE,
 }
 ## which car this node is (key of PROFILES): set BEFORE add_child (vehicles/CarSystem.gd)
@@ -44,7 +43,7 @@ const SLIP_B_FRONT := 11.0              # tyre curve stiffness (TyreModel.latera
 const SLIP_B_REAR := 13.8
 const MAX_SPEED := 52.0                 # m/s (~223 km/h): the engine fades out towards it
 const REVERSE_FORCE := 5000.0
-const MAX_REVERSE := 11.0               # m/s
+const MAX_REVERSE := 16.0               # m/s
 const BRAKE_FORCE := 6500.0             # N per wheel
 ## per-car physics: the default is the constant above; a PROFILES entry overrides it (keys mass / launch / power / max_speed / brake / reverse / spring_len / com_y / cam_dh / eye), see _apply_profile()
 var p_mass := MASS
@@ -95,6 +94,7 @@ const AWD_GRIP := 1.0                   # ... (no extra tyre friction either)
 const SPEED_SHOW := 1.0                 # the HUD shows the real speed (km/h)
 const EXIT_MAX_SPEED := 3.0             # m/s: you can only get out when (almost) stopped
 const DOOR_OPEN_DEG := 62.0
+const CHALLENGER_DOOR_DB := 6.02   # Challenger only: door open / close sound twice as loud (+6.02 dB = x2 amplitude)
 const ENTER_SKIP_T := 1.6                # (door gone) second of Entering_Car where the hand has let go of the handle and the door is open
 const BOARD_SPEED := 1.8               # enter / exit animation playback speed (1.0 = original, was too slow)
 const GRAB_TIME := 1.0                  # second of Entering_Car where the left hand is on the handle
@@ -117,7 +117,7 @@ enum S { IDLE, ENTERING, SEATED, EXITING }
 var state := S.IDLE
 var _model: Node3D
 const ArmoredTurretScript := preload("res://vehicles/car/ArmoredTurret.gd")
-const NO_EXHAUST_IDS: Array[String] = ["nissan", "landcruiser", "camry"]   # no tailpipes, glow, sparks or backfire pops at all (_exh stays null)
+const NO_EXHAUST_IDS: Array[String] = []   # no tailpipes, glow, sparks or backfire pops at all (_exh stays null)
 const ARMORED_IDS: Array[String] = ["matv"]   # armoured trucks: roof machine gun, free camera, no exhaust, HP only (no breakable parts)
 var _tg_prev_hd := 0.0   # armored truck free camera: the car heading of the last frame
 var _turret: Node3D   # armored truck only: the rotating roof machine gun (vehicles/ArmoredTurret.gd)
@@ -321,8 +321,8 @@ var _lens_discs: Array = []  # a car whose glb has no lamp meshes at all (M-ATV)
 
 
 const DRL_NATIVE_CARS: Array[String] = ["bmw", "challenger"]   # their glb has DRL geometry that glows by itself
-const DRL_EMIT := 1.8        # DRL strip brightness (a bit above white: the bloom picks it up)
-const DRL_FLARE := 0.30      # glare sprite strength of a DRL (full lights = 1.0)
+const DRL_EMIT := 4.0        # DRL strip brightness (a bit above white: the bloom picks it up)
+const DRL_FLARE := 0.55      # glare sprite strength of a DRL (full lights = 1.0)
 const DRL_EMIS_FRAC := 0.45  # Challenger: strength of its glowing headlamp mesh with the lights off (DRL) compared with the lights on
 ## which pieces of a lamp mesh are LIGHT SOURCES (sizes are shares of the car length; a piece = one connected part of the mesh)
 const LAMP_LED_MAX := 0.035     # a piece up to this size (its longest side) is one LED / bulb
@@ -330,8 +330,8 @@ const LAMP_STRIP_MIN := 0.02    # a thin piece (see _mask_lamp_mesh) at least th
 const LAMP_STRIP_MAX := 0.12
 const LAMP_END_Z := 0.30        # a piece further than this share of the length from the middle belongs to the front / rear lamp
 const LAMP_SIDE_X := 0.06       # ... and further than this from the centre line (not the plate lamp)
-const HEAD_EMIT := 3.2   # >1: the lamp is brighter than white, so the screen glow (bloom) picks it up when it is on
-const TAIL_EMIT := 2.6
+const HEAD_EMIT := 6.0   # >1: the lamp is brighter than white, so the screen glow (bloom) picks it up when it is on
+const TAIL_EMIT := 5.0
 const LAMP_SHADER := """
 shader_type spatial;
 render_mode blend_add, unshaded, depth_draw_never;
@@ -396,18 +396,42 @@ void fragment() {
 	ALBEDO = c * pat;
 }
 """
+## BMW M5 ONLY (car_id "m5"): the tail lamp parts Lamp_Tail_Bar_L / _R (+ Lamp_Tail_Brake3) are a PLAIN RED light: always on, steady, no start-up animation,
+## no blue / yellow stage, no travelling glow. Braking = the same red at full strength.
+## LIT (not unshaded): this is the surface material of the lamp mesh itself (same gloss as the glb's own lamp: roughness 0.12, metallic 0), the red comes from
+## the lens colour plus EMISSION (> 1 so the bloom picks it up).
+const M5_TAIL_SHADER := """
+shader_type spatial;
+uniform vec3 tail_col = vec3(1.0, 0.05, 0.02);
+uniform vec3 lens_red = vec3(0.62, 0.012, 0.008);   // the lens ITSELF is red (visible in sun too, not only a glow)
+uniform vec3 off_col = vec3(0.30, 0.02, 0.015);     // only used when the lamp is switched off (burnt / wrecked car): dark red lens
+uniform float tail_i = 0.0;          // 0 = off, TAIL_EMIT * level (CarLights._tail_level: 0.70 steady, 1.0 braking)
+uniform float brake = 0.0;           // 1 = braking: full strength
+uniform int masked = 1;              // (read by CarLights._update_lamps)
+void fragment() {
+	METALLIC = 0.0;
+	ROUGHNESS = 0.12;
+	if (tail_i < 0.001) {
+		ALBEDO = off_col;   // (no return in fragment(): it is not allowed, the whole shader failed to compile on the phone)
+	} else {
+		ALBEDO = lens_red * mix(0.75, 1.0, brake);
+		EMISSION = tail_col * tail_i * mix(0.90, 1.0, brake);
+	}
+}
+"""
 const DAY_HEAD_FRAC := 0.30   # by day (DRL) a head lamp without its own DRL parts glows at this share of its night glow
-const FLARE_NEAR := 14.0      # the glare sprite of a lamp that has real glowing parts only shows from this distance (a distant lamp is a point of light) ...
-const FLARE_FAR := 40.0       # ... and is full from here
+const FLARE_NEAR := 4.0       # the glare sprite of a lamp that has real glowing parts only shows from this distance (a distant lamp is a point of light) ...
+const FLARE_FAR := 18.0       # ... and is full from here
 const BEAM_SHADER := """
 shader_type spatial;
 render_mode blend_add, unshaded, cull_disabled, depth_draw_never;
 uniform vec3 col = vec3(1.0, 0.93, 0.75);
-uniform float strength = 0.30;
+uniform float strength = 0.22;
+uniform float night_k = 1.0;   // set by CarLights._update_glow: ~0.12 by day (the shaft is almost invisible), 1.0 at night
 void fragment() {
 	float edge = pow(abs(dot(normalize(NORMAL), normalize(VIEW))), 1.6);
 	float along = clamp(UV.y, 0.0, 1.0);   // 1 at the lamp, 0 at the far end
-	float a = edge * along * along * strength;
+	float a = edge * along * along * along * strength * night_k;   // along^3: the shaft fades out smoothly with the distance
 	ALBEDO = col * a;
 }
 """
@@ -523,6 +547,16 @@ float vn(vec3 x) {
 	return mix(mix(mix(h3(i), h3(i + vec3(1,0,0)), f.x), mix(h3(i + vec3(0,1,0)), h3(i + vec3(1,1,0)), f.x), f.y),
 		mix(mix(h3(i + vec3(0,0,1)), h3(i + vec3(1,0,1)), f.x), mix(h3(i + vec3(0,1,1)), h3(i + vec3(1,1,1)), f.x), f.y), f.z);
 }
+// distance to the nearest crack line (cell borders)
+float crack(vec3 p) {
+	vec3 i = floor(p - 0.5); float a = 8.0; float b = 8.0;
+	for (int k = 0; k < 8; k++) {
+		vec3 c = i + vec3(float(k & 1), float((k >> 1) & 1), float((k >> 2) & 1));
+		float d = length(c + vec3(h3(c), h3(c + 17.0), h3(c + 43.0)) - p);
+		if (d < a) { b = a; a = d; } else if (d < b) { b = d; }
+	}
+	return b - a;
+}
 void vertex() { opos = (xf * vec4(VERTEX, 1.0)).xyz; }
 void fragment() {
 	float n = vn(opos * 2.2) * 0.5 + vn(opos * 7.0) * 0.3 + vn(opos * 21.0) * 0.2;
@@ -531,9 +565,24 @@ void fragment() {
 	float a = soot * (0.80 + 0.18 * grain);                              // inside a patch the paint still shows a little
 	a = max(a, smoothstep(coverage - 0.2, coverage - 0.07, n) * 0.28);    // a thin grey haze round the patches
 	a = mix(a, 1.0, full);
-	ALBEDO = mix(vec3(0.035, 0.03, 0.026), vec3(0.0), full);
-	ROUGHNESS = 1.0;
-	METALLIC = 0.0;
+	vec3 col = vec3(0.035, 0.03, 0.026);
+	float scorched = smoothstep(coverage + 0.02, coverage + 0.12, n);      // the hottest places: bare burnt metal
+	col = mix(col, mix(vec3(0.16, 0.07, 0.025), vec3(0.20, 0.19, 0.18), vn(opos * 11.0)), scorched * smoothstep(0.35, 0.7, vn(opos * 16.0)));
+	vec3 wp = opos * 6.0 + vec3(vn(opos * 19.0), vn(opos * 23.0), vn(opos * 29.0)) * 0.55;   // jagged
+	float e = crack(wp);
+	float zone = soot * (1.0 - full);
+	float line = (1.0 - smoothstep(0.015, 0.07, e)) * zone;
+	float peel = (smoothstep(0.06, 0.09, e) - smoothstep(0.10, 0.15, e)) * zone;   // lifted paint edge
+	col = mix(col, vec3(0.30, 0.27, 0.24), peel * 0.7);
+	col = mix(col, vec3(0.0), line);
+	float hole = smoothstep(0.73, 0.77, vn(opos * 4.5) * 0.7 + vn(opos * 18.0) * 0.3) * zone;   // torn-through patches
+	col = mix(col, vec3(0.0), hole);
+	a = max(a, max(line, hole));
+	float glow = line * smoothstep(0.62, 0.8, vn(opos * 3.0 + 7.0));
+	EMISSION = vec3(1.0, 0.25, 0.02) * glow * (0.5 + 0.5 * vn(opos * 9.0 + vec3(TIME * 1.5)));
+	ALBEDO = mix(col, vec3(0.0), full);
+	ROUGHNESS = mix(1.0, 0.55, scorched * (1.0 - hole));
+	METALLIC = 0.4 * scorched * (1.0 - full);
 	ALPHA = a;
 }
 """
@@ -588,3 +637,8 @@ var _own_ms := -100000           # when this device last placed / parked the car
 
 ## Fire sparks where the body touches a wall / car (the real contact point; the nose in the travel direction when it is unknown).
 const SPARK_MIN_STRENGTH := 0.3   # sparks only for a strong hit (~6 m/s of speed lost in one step)
+
+
+## extra loudness (dB) of the door sounds of this car: only the Challenger is louder
+func _door_db() -> float:
+	return CHALLENGER_DOOR_DB if car_id == "challenger" else 0.0

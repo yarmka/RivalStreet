@@ -25,8 +25,6 @@ const HEAVY: Array = [
 	["h:weapon", "نظام الأسلحة", ["WeaponProcess"]],
 	["h:minimap", "الخريطة المصغّرة", ["Minimap"]],
 	["h:blood", "الدم ومؤشر الإصابة", ["BloodStains", "DamageIndicator"]],
-	["h:forest", "الغابة (توزيع وتحديث النباتات)", ["ForestScatter", "ForestCore"]],
-	["h:mine", "المناجم", ["MineCore", "MineVeins", "MineGear"]],
 	["h:air", "الدرون والهليكوبتر", ["DroneSystem", "DroneView", "HelicopterSystem", "HeliPhysics"]],
 	["h:voice", "الدردشة الصوتية", ["VoiceChat"]],
 	["h:cine", "الفلتر السينمائي", ["CinematicFilter"]],
@@ -54,6 +52,8 @@ var _held_s: Dictionary = {}  # node id -> [how many switches stopped its script
 var _cost: Dictionary = {}    # heavy key -> measured CPU ms (frame time with it ON minus OFF)
 var _index: Dictionary = {}   # script file name -> Array of nodes (own script or a base script)
 var _index_t: float = -99.0
+var _chain_cache: Dictionary = {}   # Script -> its file-name chain (own + base scripts), computed once
+const INDEX_MAX_AGE: float = 8.0   # seconds a scene index stays valid
 var _measuring: bool = false
 var _status: Label
 
@@ -141,8 +141,8 @@ func _process(delta: float) -> void:
 			visible = false
 		return
 	visible = true
-	if _has_heavy_off() and float(Time.get_ticks_msec()) / 1000.0 - _index_t > 2.0:
-		_reindex()   # new cars / NPCs that spawned meanwhile are stopped too
+	if _has_heavy_off() and float(Time.get_ticks_msec()) / 1000.0 - _index_t > INDEX_MAX_AGE:
+		_reindex(true)   # new cars / NPCs that spawned meanwhile are stopped too
 	for key in _keep:
 		(_keep[key] as Callable).call()
 
@@ -162,8 +162,15 @@ func _toggle_panel() -> void:
 
 
 func _rebuild() -> void:
+	_list.visible = false   # no layout pass for every added row (this was most of the hitch)
 	for c in _list.get_children():
+		_list.remove_child(c)
 		c.queue_free()
+	_rebuild_rows()
+	_list.visible = true
+
+
+func _rebuild_rows() -> void:
 	var all := Button.new()
 	all.text = "تشغيل الكل"
 	all.focus_mode = Control.FOCUS_NONE
@@ -452,19 +459,29 @@ func _has_heavy_off() -> bool:
 
 
 ## One walk over the whole scene: script file name -> nodes. Base scripts count too (a node of class Car answers to "CarBoarding").
-func _reindex() -> void:
+func _reindex(force: bool = false) -> void:
+	if not force and float(Time.get_ticks_msec()) / 1000.0 - _index_t < INDEX_MAX_AGE:
+		return   # a fresh index is reused (opening the panel / toggling a row no longer walks the whole scene every time)
 	_index.clear()
 	for n in get_tree().root.find_children("*", "", true, false):
 		var sc: Script = n.get_script() as Script
-		var guard: int = 0
-		while sc != null and guard < 14:
-			guard += 1
-			var base: String = sc.resource_path.get_file().get_basename()
-			if base != "":
-				if not _index.has(base):
-					_index[base] = []
-				(_index[base] as Array).append(n)
-			sc = sc.get_base_script()
+		if sc == null:
+			continue
+		var names: Array = _chain_cache.get(sc, [])
+		if not _chain_cache.has(sc):
+			var cur: Script = sc
+			var guard: int = 0
+			while cur != null and guard < 14:
+				guard += 1
+				var base: String = cur.resource_path.get_file().get_basename()
+				if base != "":
+					names.append(base)
+				cur = cur.get_base_script()
+			_chain_cache[sc] = names
+		for base in names:
+			if not _index.has(base):
+				_index[base] = []
+			(_index[base] as Array).append(n)
 	_index_t = float(Time.get_ticks_msec()) / 1000.0
 
 
@@ -600,7 +617,7 @@ func _measure_all() -> void:
 	if _measuring:
 		return
 	_measuring = true
-	_reindex()
+	_reindex(true)
 	var items: Array = _heavy_present()
 	for t in HEAVY_TYPES:
 		items.append([t[0], t[1], t[2], 0, t])

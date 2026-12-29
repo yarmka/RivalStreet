@@ -2,16 +2,13 @@ extends Node
 ## الثوابت والمتغيرات والإشارات المشتركة
 
 const WeaponDB = preload("res://ui/WeaponDB.gd")
-const FpsMode = preload("res://world/maps/FpsMode.gd")   # FPS team map: no RPG, unlimited ammo for the other weapons
-const MineState = preload("res://world/maps/MineState.gd")   # inside a mining cave the weapon is locked away
 const WeaponSfx = preload("res://ui/WeaponSfx.gd")
 const GS = preload("res://ui/GameSettings.gd")
 const DamageIndicator = preload("res://ui/DamageIndicator.gd")
-const BotSense = preload("res://world/maps/FpsBotSense.gd")
 const BulletFx = preload("res://weapons/BulletFx.gd")
 const HitBox = preload("res://weapons/HitBox.gd")
-const MODEL: PackedScene = preload("res://assets/weapons/m4_fps.glb")
-const RPG_MODEL: PackedScene = preload("res://assets/weapons/rpg7.glb")
+static var MODEL: PackedScene = (load("res://assets/weapons/m4_fps.glb") if ResourceLoader.exists("res://assets/weapons/m4_fps.glb") else null)
+static var RPG_MODEL: PackedScene = (load("res://assets/weapons/rpg7.glb") if ResourceLoader.exists("res://assets/weapons/rpg7.glb") else null)
 const RpgGrip = preload("res://weapons/RpgGrip.gd")
 const SniperGrip = preload("res://weapons/SniperGrip.gd")
 const ShotgunGrip = preload("res://weapons/ShotgunGrip.gd")
@@ -44,7 +41,7 @@ const SHOTGUN_RECOIL_PITCH := 0.075
 const SHOTGUN_SCREEN_SHAKE := 0.07
 const PistolGrip = preload("res://weapons/PistolGrip.gd")
 const ScopeFx = preload("res://weapons/ScopeFx.gd")
-const SNIPER_MODEL: PackedScene = preload("res://assets/weapons/sniper_m82.glb")
+static var SNIPER_MODEL: PackedScene = (load("res://assets/weapons/sniper_m82.glb") if ResourceLoader.exists("res://assets/weapons/sniper_m82.glb") else null)
 ## Beretta 92: loaded on first use (load, not preload), so the game start is not slowed by it.
 const BERETTA_PATH := "res://assets/weapons/beretta.glb"
 ## Sniper (Barrett M82): aiming = scope mode. One shot per press, bolt cooldown, long reload, big recoil, big damage.
@@ -72,7 +69,7 @@ const SKULL_TIME := 1.1   # s the broken-skull marker stays on screen after a he
 const ExplosionFx = preload("res://weapons/ExplosionFx.gd")
 ## RPG: one rocket per load, long reload, very hard recoil (pitch kick + camera shake + body shoved back by the back-blast).
 const RPG_RELOAD_TIME := 2.8
-const RPG_RECOIL_PITCH := 0.085
+const RPG_RECOIL_PITCH := 0.065
 const RPG_SCREEN_SHAKE := 0.16
 const RPG_BODY_KICK := 3.2          # weapon_kick: the torso leans back (normal rifle shot = 0.6)
 const RPG_BACK_PUSH := 9.0          # m/s the player is pushed backwards (decays in about half a second)
@@ -86,7 +83,13 @@ const USE_RIFLE_ANIMS := true
 const RIFLE_CLIPS := {"idle": "Rifle_Idle", "walk": "@walk", "slow_run": "@slow_run", "fast_run": "@fast_run",
 		"crouch_idle": "Idle_Crouching", "sneak_walk": "Rifle_Crouch_Walk", "jump": "@jump", "run_jump": "@run_jump"}
 ## مقاطع إضافية: تصويب (بعد الإطلاق)، إطلاق، توقف بعد الجري، قفز.
-const EXTRA_CLIPS: Array[String] = ["Rifle_Aiming_Idle", "Firing_Rifle", "Rifle_Run_To_Stop", "Rifle_Jump"]
+## الجري والمشي فقط إجباريان؛ باقي المقاطع اختيارية (إذا غابت يبقى المقطع العادي) أو لها بديل موجود.
+const GUN_MAX_YAW_FROM_BODY := 0.8   # rad
+const REQUIRED_RIFLE_CLIPS: Array[String] = ["Walk_With_Rifle", "Rifle_Run"]
+const RIFLE_FALLBACK := {"Idle_Crouching": "Idle_Crouching_Aiming", "Rifle_Crouch_Walk": "Walk_Crouching_Forward_Right"}
+const EXTRA_CLIPS: Array[String] = ["Rifle_Aiming_Idle", "Firing_Rifle", "Rifle_Jump",
+		"Rifle_Stand_To_Kneel", "Rifle_Kneel_To_Stand"]
+const KNEEL_ANIM_SPEED := 1.25 # سرعة انتقال الوقوف <-> الركوع
 const JUMP_AIR := {"@jump": 0.71, "@run_jump": 0.60} # نفس مدة الطيران في Player.JUMP_CLIP_AIR_TIME
 const FIRE_INTERVAL := 0.09 # ثانية بين الطلقات عند الضغط المستمر
 ## أزرار الشاشة (إحداثيات مرجعية 1600×720 مثل TouchControls): [المركز، نصف القطر، الاتجاه]
@@ -172,6 +175,17 @@ var _pistol_slide_rest := Vector3.ZERO
 var _m4_skel: Skeleton3D
 var _m4_main := -1
 var _scope: Node
+## first-person ADS (long-press on the aim button): the sight sits in the middle of the screen
+var _ads := false
+var _ads_e := 0.0
+var _aim_press_ms := 0
+var _aim_was := false
+var _aim_long_done := false
+const ADS_HOLD_MS := 420
+const ADS_SIGHT_H := {"m4": 0.080, "akm": 0.070, "uzi": 0.055, "shotgun": 0.060, "pistol": 0.050, "sniper": 0.09, "rpg": 0.0}
+const ADS_DEPTH := {"m4": 0.48, "akm": 0.52, "uzi": 0.46, "shotgun": 0.62, "pistol": 0.50}
+const ADS_BACK := {"m4": 0.46, "akm": 0.58, "uzi": 0.30, "shotgun": 0.22, "pistol": 0.17}
+const ADS_FRAC := {"m4": 0.42, "akm": 0.30, "uzi": 0.30, "shotgun": 0.30, "pistol": 0.12}
 var _scope_e := 0.0       # 0..1 how far the scope view has opened
 var _zoom := 4.0
 var _laser_t := 0.0
@@ -204,6 +218,7 @@ var _rifle_on := false
 var _ov: PoseOverlay
 var _ov_kind := ""
 var _prev_input := false
+var _prev_crouch := false
 var _fire_t := 100.0
 var _idle_file := "Rifle_Idle"
 var _norm_state := {}   # قيم AnimationCatalog الأصلية (مزامنة الخطوات والسرعات)
@@ -230,6 +245,36 @@ var _shake := Vector2.ZERO
 var _shake_t := Vector2.ZERO
 var _gun_kick := 0.0
 var _recoil_pending := 0.0
+## --- per-shot recoil animation (spring): the gun kicks back and the muzzle climbs, the shoulder/hands follow; a fixed pattern per weapon, not random ---
+var _rc_p := Vector3.ZERO      # gun position kick (aim space: +z = back)
+var _rc_pv := Vector3.ZERO
+var _rc_r := Vector3.ZERO      # gun rotation kick in degrees: x = muzzle climb, y = yaw, z = roll
+var _rc_rv := Vector3.ZERO
+## back (m), climb (deg), yaw (deg), roll (deg), spring stiffness, damping, cap (max stacking in full auto)
+## Peak of ONE shot: back (m), climb (deg), yaw (deg), roll (deg), sh = shoulder push (deg); spring stiffness k, damping c, cap (stacking in full auto)
+const RECOIL_ANIM := {
+	"m4": {"back": 0.030, "up": 2.2, "yaw": 0.6, "roll": 1.0, "sh": 3.5, "k": 230.0, "c": 15.0, "cap": 1.8},
+	"akm": {"back": 0.045, "up": 3.2, "yaw": 0.9, "roll": 1.5, "sh": 5.0, "k": 190.0, "c": 14.0, "cap": 1.8},
+	"uzi": {"back": 0.018, "up": 1.4, "yaw": 0.8, "roll": 0.8, "sh": 2.0, "k": 300.0, "c": 17.0, "cap": 2.0},
+	"pistol": {"back": 0.028, "up": 4.0, "yaw": 0.5, "roll": 0.8, "sh": 3.0, "k": 240.0, "c": 16.0, "cap": 1.5},
+	"shotgun": {"back": 0.110, "up": 9.5, "yaw": 1.0, "roll": 2.4, "sh": 12.0, "k": 120.0, "c": 11.0, "cap": 1.2},
+	"sniper": {"back": 0.090, "up": 7.0, "yaw": 0.5, "roll": 1.4, "sh": 9.0, "k": 105.0, "c": 10.0, "cap": 1.2},
+	"rpg": {"back": 0.085, "up": 6.0, "yaw": 0.0, "roll": 1.0, "sh": 8.0, "k": 90.0, "c": 10.0, "cap": 1.2},
+}
+## Seconds from carry to aimed: heavier weapon = slower.
+const AIM_TIME := {"pistol": 0.24, "uzi": 0.28, "m4": 0.36, "akm": 0.42, "shotgun": 0.46, "sniper": 0.58, "rpg": 0.62}
+var _sh_push := 0.0             # shoulder follows the gun quickly ...
+var _chest_rc := Vector3.ZERO   # ... the chest a little later
+
+
+## One shot = one velocity impulse into the recoil spring, sized so the peak equals the table values.
+func _kick_recoil() -> void:
+	var p: Dictionary = RECOIL_ANIM.get(weapon_id, RECOIL_ANIM["m4"])
+	var wn := sqrt(float(p["k"]))
+	var z := float(p["c"]) / (2.0 * wn)
+	var f := exp(-z * acos(z) / sqrt(1.0 - z * z)) / wn
+	_rc_pv.z += float(p["back"]) / f
+	_rc_rv += Vector3(float(p["up"]), float(p["yaw"]) * randf_range(-1.0, 1.0), float(p["roll"]) * randf_range(-1.0, 1.0)) / f
 # procedural weapon animation layer (items 17-26): added on top of the IK offsets every frame
 var _proc_pos := Vector3.ZERO
 var _proc_rot := Basis.IDENTITY
@@ -243,6 +288,7 @@ var _rl_prev := false
 var _bob_t := 0.0
 var _bob_amp := 0.0
 var _lag := Vector2.ZERO
+var _lag_v := Vector2.ZERO
 var _lag_yaw := 0.0
 var _lag_pitch := 0.0
 var _lag_inited := false
@@ -258,6 +304,14 @@ var _recoil_debt := 0.0    # climb added by recoil that has not come back yet (r
 var _since_shot := 99.0
 var _burst_i := 0
 var _bloom := 0.0          # extra spread built up by continuous fire (deg)
+var _pitch_seen := 0.0     # camera pitch after the last recoil update (to see how much the player pulled down himself)
+## Wall raise: a spring with weight. 0 = normal, 1 = muzzle fully up because a wall is closer than the weapon is long.
+var _wall_x := 0.0
+var _wall_v := 0.0
+const WALL_FIRE_BLOCK := 0.5   # no shooting while raised more than this
+## [distance from the shoulders the weapon needs (m), spring stiffness (heavier weapon = softer)]
+const WALL_SPEC := {"pistol": [0.65, 220.0], "uzi": [0.70, 180.0], "m4": [0.95, 130.0], "akm": [0.95, 110.0],
+		"shotgun": [1.0, 100.0], "sniper": [1.2, 75.0], "rpg": [1.1, 60.0]}
 var _aim_hold_t := 0.0     # s the aim has been held (fatigue)
 var _sway_t := 0.0
 var _assist_t := 0.0

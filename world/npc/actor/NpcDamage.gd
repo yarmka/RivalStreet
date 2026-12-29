@@ -25,6 +25,7 @@ func _lan() -> Node:
 func _apply_hit_local(zone: String, dmg: float, dir: Vector3, pos: Vector3) -> void:
 	hp -= dmg
 	_spawn_blood(pos, dir, 8 if hp > 0.0 else 16)
+	NpcWounds.add(_skel, zone, pos, dir)   # a blood patch stays on the body (follows the animation and the ragdoll)
 	if hp <= 0.0:
 		_head_kill = zone == "head"
 		_die(dir)
@@ -109,6 +110,9 @@ func _knock(dir: Vector3, launch: Vector3, push: Vector3) -> void:
 		_ragdoll.npc_mode = true
 		_ragdoll.build(_skel, 1, 1 << 7)
 	_start_ragdoll(Vector3.ZERO, push, launch)
+	ActionGuard.verify(self, "npc_knock", 0.8,
+		func() -> bool: return not _knocked or _dead or _getup_t >= 0.0 or _ragdoll.active,
+		func() -> void: _ragdoll.start(Vector3.ZERO, push))
 
 
 func _tick_knock(delta: float) -> void:
@@ -158,7 +162,7 @@ func _begin_getup(face: int, at: Vector3, yaw: float) -> void:
 	else:
 		global_position = Vector3(at.x, global_position.y, at.z)   # the host's place and direction
 		rotation.y = yaw
-	global_position.y = NpcPathData.ground_y
+	global_position.y = NpcPathData.ground_at(global_position.x, global_position.z)
 	_ni_reset_here()
 	_ragdoll.stop()
 	_getup_blend.arm(_skel, GetUpData.MIX_TIME, anim, 1.0)
@@ -166,6 +170,10 @@ func _begin_getup(face: int, at: Vector3, yaw: float) -> void:
 	_getup_len = anim.length
 	_getup_prev = Vector2.ZERO
 	_getup_t = 0.0
+	ActionGuard.watch(self, "npc_getup",
+		func() -> bool: return _knocked and not _dead and _getup_t >= 0.0,
+		func() -> float: return _getup_t, 2.0,
+		func(_n: int) -> void: _end_knock())
 	_player.active = true
 	_player.speed_scale = 1.0
 	_current_clip = clip
@@ -194,7 +202,7 @@ func _end_knock() -> void:
 		at = _ragdoll.hips_position()
 		_ragdoll.stop()
 	if not was_getup:
-		global_position = Vector3(at.x, NpcPathData.ground_y, at.z)
+		global_position = Vector3(at.x, NpcPathData.ground_at(at.x, at.z), at.z)
 	_player.active = true
 	_current_clip = &""
 	speed = 0.0
@@ -219,7 +227,7 @@ func net_car(kind: int, at: Vector3, yaw: float, dir: Vector3, push: Vector3, la
 	if kind == 2:
 		if _knocked:
 			if _getup_t < 0.0:
-				global_position = Vector3(at.x, NpcPathData.ground_y, at.z)
+				global_position = Vector3(at.x, NpcPathData.ground_at(at.x, at.z), at.z)
 				rotation.y = yaw
 				_ni_reset_here()
 			_end_knock()
@@ -227,7 +235,7 @@ func net_car(kind: int, at: Vector3, yaw: float, dir: Vector3, push: Vector3, la
 	if _dead or _knocked:
 		return
 	if _net_has:
-		global_position = Vector3(at.x, NpcPathData.ground_y, at.z)
+		global_position = Vector3(at.x, NpcPathData.ground_at(at.x, at.z), at.z)
 		rotation.y = yaw
 	_spawn_blood(at + Vector3.UP * 0.9, dir, 16 if kind == 1 else 10)
 	_car_launch = true

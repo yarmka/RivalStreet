@@ -10,7 +10,7 @@ func begin_map_intro() -> void:
 	_intro_active = true
 	_intro_playing = false
 	_intro_skip = false
-	controls_locked = true
+	set_lock(&"intro", true)
 	if health != null:
 		health.invulnerable = true
 	_intro_cam = Camera3D.new()
@@ -26,7 +26,7 @@ func begin_map_intro() -> void:
 		aim = c as Vector3
 	aim.y = 0.0
 	var pos: Vector3 = aim + Vector3(0.0, INTRO_HEIGHT, INTRO_BACK)
-	if FpsMode.active:
+	if false:
 		pos = aim + Vector3(0.0, INTRO_FPS_HEIGHT, INTRO_FPS_BACK)
 	_intro_cam.global_transform = Transform3D(Basis.looking_at(aim - pos, Vector3.UP), pos)
 	_intro_cam.make_current()
@@ -54,8 +54,8 @@ func play_map_intro() -> void:
 	# 1) the city from above, with a slow drift forward
 	var start: Transform3D = _intro_cam.global_transform
 	var t: float = 0.0
-	if FpsMode.active:
-		await _fps_intro_tour()   # FPS map: both teams' spawn sides, then the middle (cannot be skipped)
+	if false:
+		pass
 	else:
 		while t < INTRO_HOLD and not _intro_skip and _intro_active:
 			await get_tree().process_frame
@@ -86,19 +86,6 @@ func play_map_intro() -> void:
 			_intro_cam.global_transform = Transform3D(bq, p)
 			_intro_cam.fov = lerpf(INTRO_FOV, camera.fov, k) + sin(k * PI) * 5.0   # a little lens push in the middle
 	_finish_intro()
-
-
-## FPS map entry tour (team mode and bots mode share the same one): see ui/FpsIntroTour.gd.
-## Afterwards play_map_intro flies the camera down to the player. The skip input is ignored on this map.
-func _fps_intro_tour() -> void:
-	var tour: Node = FpsIntroTour.new()
-	get_tree().current_scene.add_child(tour)
-	tour.call("run", self, _intro_cam)   # بدون await مباشر: لو صار خطأ داخلها ما تعلّق الدخول للأبد
-	var t0: int = Time.get_ticks_msec()
-	while is_instance_valid(tour) and not bool(tour.get("finished")) and _intro_active and Time.get_ticks_msec() - t0 < 16000:
-		await get_tree().process_frame
-	if is_instance_valid(tour):
-		tour.queue_free()
 
 
 ## نقطة للكاميرا السينمائية بدون جدار بينها وبين look (شعاع من look؛ لو ضرب جدار نقرّب الكاميرا قبله).
@@ -152,7 +139,7 @@ func _finish_intro() -> void:
 	if is_instance_valid(_intro_cam):
 		_intro_cam.queue_free()
 	_intro_cam = null
-	controls_locked = false
+	set_lock(&"intro", false)
 	_reset_camera_follow()
 	get_tree().call_group("cinematic_filter", "intro_end", 2.0)   # the entry look relaxes to the permanent level
 	var layer := _intro_layer

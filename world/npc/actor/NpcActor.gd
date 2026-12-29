@@ -24,3 +24,46 @@ class_name NpcActor
 ## Gaits: IDLE (the player's idle), WALK (Walking.fbx), RUN (women: Jogging.fbx, men: the player's slow run).
 
 ## الكود مقسم في world/npc/actor/ (سلسلة وراثة)
+
+
+## Parking (NpcManager): a spare citizen waits UNDER the map (hidden, no processing, not in the "npc" group) and comes back from there,
+## so a replacement citizen is never built in the middle of the game.
+func park(at: Vector3) -> void:
+	remove_from_group("npc")
+	global_position = at
+	visible = false
+	process_mode = Node.PROCESS_MODE_DISABLED
+
+
+## CrowdPromoter: the player does not look at this (hurt) citizen: frozen completely until he is looked at again (nothing of his state is lost).
+func sleep() -> void:
+	remove_from_group("npc")
+	visible = false
+	process_mode = Node.PROCESS_MODE_DISABLED
+	if _hitbox != null and is_instance_valid(_hitbox):
+		_hitbox.call("set_alive", false)
+
+
+func wake() -> void:
+	add_to_group("npc")
+	process_mode = Node.PROCESS_MODE_INHERIT
+	visible = _lod != Lod.FAR
+	if _hitbox != null and is_instance_valid(_hitbox) and not _dead:
+		_hitbox.call("set_alive", true)
+	_logic_acc = 0.0
+	_far_acc = 0.0
+
+
+func unpark(route_index: int, start_s: float, rng: RandomNumberGenerator) -> void:
+	_rng = rng
+	_speed_factor = rng.randf_range(0.92, 1.08)
+	_persona = PersonaScript.make(rng)
+	_set_route(route_index, start_s)
+	_dir = 1.0 if rng.randf() < 0.5 else -1.0
+	_event_t = rng.randf_range(4.0, 20.0)
+	_scan_t = rng.randf_range(0.0, 0.12)
+	add_to_group("npc")
+	process_mode = Node.PROCESS_MODE_INHERIT
+	visible = true
+	_apply_transform(0.0, true)
+	_play_for_speed(true)

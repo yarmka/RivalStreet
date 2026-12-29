@@ -1,5 +1,7 @@
 class_name PoliceDirector
 extends Node
+const _NewCity = preload("res://world/city2/NewCity.gd")
+const TreeFind = preload("res://world/TreeFind.gd")
 ## Police section 5 (replaces the temporary section 3 director): spawns the police and runs the chase. Child of WantedSystem.
 ##   * stars 0 -> n: COPS_FOR[n] cops appear SPAWN_DIST m away (out of view) and chase; from 2 stars police cars (1 per 2 stars, max 3) arrive on
 ##     the street lanes (road data only), out of view;
@@ -17,41 +19,45 @@ extends Node
 ## Section 6 (4 stars, no fine): while the player DRIVES the cops on foot first shoot the tyres of his car (TyreFx / Car.tyre_shot) for up to TYRE_PHASE_S s or
 ## until TYRES_ENOUGH tyres are flat; then (and always when he is on foot) they shoot him with lethal force. 3 stars = more police only, no shooting.
 
-const SWAT_FOR := {3: 2, 4: 8, 5: 14, 6: 20}   # section 7: how many of the cops are SWAT (4 stars and up); the rest are patrol
-const COPS_FOR := {1: 3, 2: 6, 3: 10, 4: 14, 5: 20, 6: 26}   # section 6: 3 stars = more police (4), 4 stars = 6
+const SWAT_FOR := {3: 1, 4: 2, 5: 3, 6: 4}   # perf: how many of the cops are SWAT; the rest are patrol
+const COPS_FOR := {1: 2, 2: 2, 3: 3, 4: 4, 5: 5, 6: 5}   # perf: at most 5 officers (was 6)
 const SPAWN_DIST: float = 30.0
 const DEMAND_DIST: float = 7.0
 const LEAVE_S: float = 8.0
-const THINK: float = 0.25
+const THINK: float = 0.26
 const ROLE_S: float = 1.0
-const RAM_FROM_DIST: float = 70.0
-const CAR_FAR: float = 170.0
-const RPG_COPS: int = 3                 # section 8 (6 stars): this many SWAT carry an RPG
+const RAM_FROM_DIST: float = 95.0
+const CAR_FAR: float = 150.0
+const RPG_COPS: int = 2                 # section 8 (6 stars): this many SWAT carry an RPG
 const RPG_MIN: float = 18.0             # m: an RPG soldier fires only from this far (rocket blast) ...
 const RPG_MAX: float = 75.0             # ... up to this far, every RPG_EVERY seconds
-const RPG_EVERY: float = 5.5
+const RPG_EVERY: float = 3.5
 const TIGER_ID := "police_tiger"
 const TIGER_GUN_RANGE: float = 70.0
-const TIGER_HIT: float = 0.30
+const TIGER_HIT: float = 0.40
 const TIGER_DMG: float = 9.0
-const MAX_COPS: int = 28                # section 9: hard cap of active cops (patrol + SWAT) ...
-const MAX_CARS: int = 11                 # ... and of police cars (the Tiger included)
-const MAX_SIRENS: int = 2               # sirens that can be heard at once (the nearest ones) ...
+const MAX_COPS: int = 6                  # perf: hard cap of active cops (window gunners included) ...
+const MAX_CARS: int = 3                  # ... and of police cars (the Tiger included)
+const MAX_SIRENS: int = 1               # sirens that can be heard at once (the nearest ones) ...
 const SIREN_HEARD: float = PoliceCar.SIREN_RANGE        # ... and only inside this distance
-const FAR_THINK: float = 90.0           # a cop farther than this thinks only once per second
-const POOL_MAX: int = 6                 # parked cops kept for reuse (per type)
+const FAR_THINK: float = 40.0           # a cop farther than this thinks only once per second
+const POOL_MAX: int = 4                 # parked patrol cops
+const SWAT_POOL_MAX: int = 5            # parked SWAT cops (6 active + 2 spare for the dead)
 const CORPSE_MAX: int = 4               # police corpses (ragdolls) kept at once
-const REFILL_S: float = 5.0            # dead cops / missing cars are replaced after this
-const COP_FAR_ANIM: float = 80.0        # m from the camera: frozen pose
+const REFILL_S: float = 3.5            # dead cops / missing cars are replaced after this
+const COP_FAR_ANIM: float = 50.0        # m from the camera: frozen pose
 const STATION_RANGE: float = 260.0      # the station provides spawn spots while the player is this near
-const LOD_FAR: float = 130.0            # police cars: no wheel animation beyond this ...
-const LOD_HIDE: float = 230.0           # ... hidden beyond this
+const LOD_FAR: float = 90.0            # police cars: no wheel animation beyond this ...
+const LOD_HIDE: float = 170.0           # ... hidden beyond this
 const PERF_S: float = 1.0
 const CULL_S: float = 0.2              # off-screen test of the cops (their skeleton modifiers rest while nobody can see them)
+const CULL_PREWAKE: float = 30.0      # m: cops this close and not far behind the camera are woken before they enter the view
 const CULL_NEAR: float = 5.0          # closer than this a cop is always treated as seen
-const FIRE_FROM_STARS: int = 4          # section 6: no shooting before 4 stars (1-3 = fine only)
+const FIRE_FROM_STARS: int = 3          # section 6: no shooting before 4 stars (1-3 = fine only)
 const TYRE_RANGE: float = 55.0          # m: a cop shoots tyres / the player from this far at most
-const TYRE_PHASE_S: float = 4.0        # s of tyre shooting at most; after that (or when the car is stopped by flats) the force becomes lethal
+const TYRE_PHASE_S: float = 2.5        # s of tyre shooting at most; after that (or when the car is stopped by flats) the force becomes lethal
+const TYRE_GAP_MS: int = 8000
+var _flat_ms: int = -100000
 const TYRES_ENOUGH: int = 2             # flat tyres that count as "the car is stopped"
 
 var _w: WantedSystem
@@ -88,13 +94,13 @@ var _ram_cd: float = 0.0
 const COP_RAGDOLL_SPEED: float = 0.56   # m/s (= 2 km/h): a car touching an officer at this speed or more throws him down (ragdoll)
 const CAR_GAP: float = 9.0               # m: a new police car never spawns closer than this to another police car
 const RUN_OVER_SPEED: float = 3.0        # m/s: the player's car hurts / shoves the police from this speed
-const SWAT_WARM: int = 3                  # SWAT bodies built on the loading screen
-const CAR_SIGHT: float = 60.0            # m: a police car with a clear line sees the player
+const SWAT_WARM: int = 5                 # SWAT bodies built on the loading screen (all of them: nothing is built in the middle of a pursuit)
+const CAR_SIGHT: float = 85.0            # m: a police car with a clear line sees the player
 const COP_LOST: float = 150.0            # m: a cop this far and off screen is recycled (a fresh one joins nearer)
-const SHADOW_DIST: float = 28.0          # m from the camera: cops cast no shadow beyond this
-const GUNNER_FROM_STARS: int = 3        # a police car carries a window gunner from this many stars (aims only until FIRE_FROM_STARS)
-const MAX_GUNNERS: int = 5
-const GUNNER_RANGE: float = 48.0        # m: the gunner sees / shoots the player from this far
+const SHADOW_DIST: float = 20.0          # m from the camera: cops cast no shadow beyond this
+const GUNNER_FROM_STARS: int = 2        # a police car carries a window gunner from this many stars (aims only until FIRE_FROM_STARS)
+const MAX_GUNNERS: int = 2
+const GUNNER_RANGE: float = 62.0        # m: the gunner sees / shoots the player from this far
 const GUNNER_ARC_DOT: float = -0.42     # he cannot shoot through the car: the target must be on his side (cos of 115 deg)
 const SQUAD_RADIO_COOLDOWN_MS: int = 6000   # one cop gets a spoken order at most this often
 const SPOT_CALL_S: float = 6.0          # "Suspect spotted!" at most this often
@@ -110,31 +116,151 @@ var _spot_cd: float = 0.0
 var _tyres_called: bool = false
 var _backup: int = 0                     # extra cars called by radio during a long pursuit (2+ stars)
 var _backup_t: float = 0.0
-const BACKUP_EVERY: float = 9.0         # s of pursuit (2+ stars, the player not caught) until the next car is called in
-const BACKUP_MAX: int = 5
+const BACKUP_EVERY: float = 14.0         # s of pursuit (2+ stars, the player not caught) until the next car is called in
+const BACKUP_MAX: int = 3
+const SPAWN_GAP_S: float = 1.5           # police come out of the station ONE BY ONE, this many seconds apart
+const KILL_RESPAWN_S: float = 5.0       # a cop (or car) that was killed comes back at the station after this; nobody else is ever added
+var _queue_patrol: int = 0               # patrol cops waiting to come out of the station
+var _queue_swat: int = 0                 # SWAT cops waiting to come out of the station
+var _gap_t: float = 0.0
+var _respawns: Array = []                # [seconds left, swat] for cops that died / were lost
+var _car_respawns: Array = []            # seconds left for each destroyed police car
+var _wrecks_seen: Dictionary = {}        # police car instance id -> true (its loss is already counted)
+var _hunt: bool = false                  # the player died while wanted: the police track him until they get him
+var _dead_seen: bool = false
+var _death_pos := Vector3.ZERO
+var _cars_recheck: bool = false
 
 
 func _ready() -> void:
+	PoliceCop.recycle_hook = Callable(self, "_cop_to_pool")
 	_w = get_parent() as WantedSystem
 	_w.stars_changed.connect(_on_stars)
+	_lod = PoliceLod.new()
+	add_child(_lod)
+
+
+var _idle_t: float = 0.0
+
+
+## Dead cops never return to the pools, so after a fight the pools run low and the NEXT pursuit would build bodies in the middle of the chase
+## (a freeze). Between pursuits one missing cop is rebuilt every IDLE_BUILD_S seconds, quietly, until both pools are full again.
+const IDLE_BUILD_S: float = 3.0
+
+
+## A dead cop comes back from PoliceCop.remove_corpse(): parked into the pool (or freed when the pool is full).
+func _cop_to_pool(c: PoliceCop) -> void:
+	if not is_instance_valid(c):
+		return
+	var pool: Array[PoliceCop] = _pool_swat if c.swat else _pool
+	if pool.size() < (SWAT_POOL_MAX if c.swat else POOL_MAX) and not pool.has(c):
+		c.park()
+		pool.append(c)
+	else:
+		c.queue_free()
+
+
+func _idle_refill(delta: float) -> void:
+	if not PoliceWarm.done:
+		return
+	_idle_t += delta
+	if _idle_t < IDLE_BUILD_S:
+		return
+	_idle_t = 0.0
+	if _pool.size() >= POOL_MAX and _pool_swat.size() >= SWAT_POOL_MAX:
+		return
+	if _pool.size() >= POOL_MAX:
+		# SWAT bodies are built only as many as the NEXT star level needs (each build = a 130 ms hitch and ~4900 objects); never while the game lags
+		var next_stars: int = mini(_w.stars + 1 if _w != null else 1, 6)
+		if _pool_swat.size() >= int(SWAT_FOR.get(next_stars, 0)) or Engine.get_frames_per_second() < 25:
+			return
+	if get_tree().get_first_node_in_group("police_corpse") != null:
+		return   # a corpse is still lying around: it returns to the pool by itself (PoliceCop.remove_corpse), nothing new is built
+	if not PoliceGuard.take_build_slot():
+		return
+	prewarm_cop_staged()   # many small steps on calm frames (was one 130 ms build)
 
 
 ## Loading-screen warm-up (PoliceWarm): builds one patrol cop ahead of time and parks it in the pool, so the first pursuit does not
 ## have to instantiate the heavy Player body, the outfit, the "POLICE" text and the exit-car clip in the middle of the game.
-func prewarm_cop() -> PoliceCop:
+## patrol_only: the loading screen builds only the patrol cops; the SWAT ones (4+ stars) are built later, in the background (_idle_refill).
+func prewarm_cop(patrol_only: bool = false) -> PoliceCop:
 	var swat: bool = _pool.size() >= POOL_MAX
-	if swat and _pool_swat.size() >= SWAT_WARM:
+	if swat and (patrol_only or _pool_swat.size() >= SWAT_WARM):
 		return null
+	var tok: Array = ResourceTrace.begin()
 	var c: PoliceCop = PoliceCop.spawn(get_tree().current_scene, Vector3(0.0, -400.0, 0.0), 0.0, swat)
 	c._ensure_exit_clip()
+	ResourceTrace.end(tok, "police.prewarm_swat" if swat else "police.prewarm_patrol")
 	c.park()
 	(_pool_swat if swat else _pool).append(c)
 	return c
 
 
+var _staged_busy: bool = false
+
+
+## Same as prewarm_cop(), but built over many calm frames (PoliceCop.finish_build_staged): used after the loading screen, where one
+## synchronous build was a 130 ms hitch. One at a time. Returns true when a cop was added to the pool.
+func prewarm_cop_staged(force_swat: int = -1) -> bool:   # force_swat: -1 = by pool fill, 0 = patrol, 1 = SWAT (a spawn that found its pool empty)
+	if _staged_busy:
+		return false
+	var swat: bool = _pool.size() >= POOL_MAX
+	if force_swat >= 0:
+		swat = force_swat == 1
+	elif swat and _pool_swat.size() >= SWAT_WARM:
+		return false
+	_staged_busy = true
+	var c: PoliceCop = PoliceCop.begin_staged(get_tree().current_scene, swat)
+	var ok: bool = await c.finish_build_staged()
+	_staged_busy = false
+	if not ok or not is_instance_valid(c) or not is_inside_tree():
+		if is_instance_valid(c):
+			c.queue_free()
+		return false
+	c.park()
+	(_pool_swat if swat else _pool).append(c)
+	return true
+
+
+## Leaving the city: the parked cops (patrol + SWAT) go, they are only for the city. PoliceWarm.release also frees the parked cars.
+func free_parked() -> void:
+	for c in _pool + _pool_swat:
+		if is_instance_valid(c):
+			c.queue_free()
+	_pool.clear()
+	_pool_swat.clear()
+
+
 func _player() -> Node3D:
 	var p: Variant = _w.get("_player")
 	return p as Node3D if p != null and is_instance_valid(p) else null
+
+
+## World lock: everything that is on the streets goes at once (parked pool bodies stay under the map).
+func admin_wipe() -> void:
+	for c in _cops:
+		if is_instance_valid(c):
+			_drop_ai(c)
+			c.queue_free()
+	var cars: Array = _cars.duplicate()
+	cars.append(_patrol)
+	for pc in cars:
+		if pc != null and is_instance_valid(pc):
+			if pc.car != null and is_instance_valid(pc.car):
+				pc.car.queue_free()
+			pc.queue_free()
+	if _heli != null and is_instance_valid(_heli):
+		_heli.queue_free()
+	_heli = null
+	_patrol = null
+	_cops.clear()
+	_cars.clear()
+	_ais.clear()
+	_respawns.clear()
+	_car_respawns.clear()
+	_queue_patrol = 0
+	_queue_swat = 0
 
 
 # ───────────── stars ─────────────
@@ -149,6 +275,14 @@ func _on_stars(stars: int, _old: int) -> void:
 	_backup_t = 0.0
 	_six_sync(stars)
 	if stars <= 0:
+		_queue_patrol = 0
+		_queue_swat = 0
+		_respawns.clear()
+		_car_respawns.clear()
+		_wrecks_seen.clear()
+		_hunt = false
+		_dead_seen = false
+		_intel.hunt = false
 		for pc in _cars:
 			if is_instance_valid(pc):
 				pc.leave()
@@ -157,6 +291,7 @@ func _on_stars(stars: int, _old: int) -> void:
 			if is_instance_valid(c) and c.alive:
 				_drop_ai(c)
 				c.set_far(false)
+				c.set_light(false)
 				c.clear_look()
 				if c.exiting:
 					c._end_exit(false)
@@ -166,7 +301,13 @@ func _on_stars(stars: int, _old: int) -> void:
 		_cops.clear()
 		_ais.clear()
 		return
-	_fill(int(COPS_FOR.get(stars, 1)), int(SWAT_FOR.get(stars, 0)))
+	if _patrol != null and is_instance_valid(_patrol) and _patrol.patrol:   # the patrol car answers at once
+		_patrol.patrol = false
+		_patrol.siren_on = true
+		_patrol.goal = pl0.global_position if pl0 != null else Vector3.ZERO
+		_cars.append(_patrol)
+		_patrol = null
+	_queue_missing(stars)
 	_cars_fill(stars)
 	_gunner_top_up()
 	if stars >= 6:
@@ -209,7 +350,7 @@ func _arm_rpg() -> void:
 ## 0.35..1: PerformanceManager.traffic_scale() (smoothed frame time); 1 when the manager is not there.
 func _perf_scale() -> float:
 	if _perf == null or not is_instance_valid(_perf):
-		_perf = get_tree().root.find_child("PerformanceManager", true, false)
+		_perf = TreeFind.find(get_tree(), "PerformanceManager")
 	if _perf != null and _perf.has_method("traffic_scale"):
 		return float(_perf.call("traffic_scale"))
 	return 1.0
@@ -227,13 +368,17 @@ func _station() -> PoliceStation:
 func _new_cop(pos: Vector3, swat: bool) -> PoliceCop:
 	var pool: Array[PoliceCop] = _pool_swat if swat else _pool
 	while not pool.is_empty():
-		var pc: PoliceCop = pool.pop_back()
-		if is_instance_valid(pc) and pc.alive:
+		var raw = pool.pop_back()
+		if is_instance_valid(raw) and (raw as PoliceCop).alive:
+			var pc: PoliceCop = raw as PoliceCop
 			pc.unpark(pos, 0.0)
 			return pc
 	if not PoliceGuard.take_build_slot():
 		return null
-	return PoliceCop.spawn(get_tree().current_scene, pos, 0.0, swat)
+	var tok: Array = ResourceTrace.begin()
+	var nc: PoliceCop = PoliceCop.spawn(get_tree().current_scene, pos, 0.0, swat)
+	ResourceTrace.end(tok, "police.build_swat" if swat else "police.build_patrol")   # exact cost of building one cop mid-game
+	return nc
 
 
 ## A cop for a police car; null when the cap of active cops is reached.
@@ -252,7 +397,7 @@ func _retire(c: Variant) -> void:
 	if not is_instance_valid(c) or not c.alive or c.parked:
 		return
 	var pool: Array[PoliceCop] = _pool_swat if c.swat else _pool
-	if pool.size() < POOL_MAX:
+	if pool.size() < (SWAT_POOL_MAX if c.swat else POOL_MAX):
 		c.park()
 		pool.append(c)
 	else:
@@ -295,6 +440,8 @@ func _add_cop(c: PoliceCop) -> void:
 		return
 	_cops.append(c)
 	_ais[c.get_instance_id()] = PoliceFootAI.attach(c)
+	if not c.died.is_connected(_on_cop_died):
+		c.died.connect(_on_cop_died)
 
 
 func _drop_ai(c: PoliceCop) -> void:
@@ -314,12 +461,113 @@ func _swat_count() -> int:
 	return n
 
 
+## Queues the cops a star level still needs (alive + waiting + coming back are counted): they come out of the station one by one (_stagger_tick).
+func _queue_missing(stars: int) -> void:
+	var want: int = int(COPS_FOR.get(stars, 1))
+	want = mini(want, MAX_COPS)
+	var swat_want: int = mini(int(SWAT_FOR.get(stars, 0)), want)
+	var swat_respawn: int = 0
+	for r in _respawns:
+		if bool(r[1]):
+			swat_respawn += 1
+	var have: int = _alive_cops() + _queue_patrol + _queue_swat + _respawns.size()
+	var swat_have: int = _swat_count() + _queue_swat + swat_respawn
+	var add_swat: int = maxi(swat_want - swat_have, 0)
+	var add_all: int = maxi(want - have, 0)
+	add_swat = mini(add_swat, add_all)
+	_queue_swat += add_swat
+	_queue_patrol += add_all - add_swat
+
+
+## The station's exit (any distance: the police always come out of their station); null position -> the old spot near the player.
+func _station_exit(pl: Node3D) -> Vector3:
+	var st := get_tree().get_first_node_in_group("police_station") as PoliceStation   # the police always come out of their station (they run fast: see PoliceFootAI)
+	if st != null:
+		var exits: Array[Vector3] = st.cop_spots()
+		if not exits.is_empty():
+			var e: Vector3 = exits[_used_spots % exits.size()]
+			_used_spots += 1
+			return e
+	return _spawn_point(pl)
+
+
+func _spawn_station_cop(swat: bool) -> bool:
+	var pl := _player()
+	if pl == null or _w == null or _w.stars <= 0 or _alive_cops() >= MAX_COPS:
+		return false
+	# PERF: pool empty -> do NOT build a whole Player body (124 nodes, SWAT 604 ms) inside this frame: start the staged build
+	# (small steps on calm frames) and retry shortly; the finished cop lands in the pool and _new_cop takes it next time.
+	var pool: Array[PoliceCop] = _pool_swat if swat else _pool
+	var has_ready: bool = false
+	for r in pool:
+		if is_instance_valid(r) and (r as PoliceCop).alive:
+			has_ready = true
+			break
+	if not has_ready:
+		prewarm_cop_staged(1 if swat else 0)
+		return false
+	var c: PoliceCop = _new_cop(_station_exit(pl), swat)
+	if c == null:
+		return false
+	_add_cop(c)
+	if _w.stars >= 6:
+		_arm_rpg()
+	return true
+
+
+## Every frame of a pursuit: killed cops / cars come back after KILL_RESPAWN_S, and the waiting ones leave the station one every SPAWN_GAP_S.
+func _stagger_tick(delta: float) -> void:
+	for i in range(_respawns.size() - 1, -1, -1):
+		_respawns[i][0] = float(_respawns[i][0]) - delta
+		if float(_respawns[i][0]) <= 0.0:
+			if bool(_respawns[i][1]):
+				_queue_swat += 1
+			else:
+				_queue_patrol += 1
+			_respawns.remove_at(i)
+	for i in range(_car_respawns.size() - 1, -1, -1):
+		_car_respawns[i] = float(_car_respawns[i]) - delta
+		if float(_car_respawns[i]) <= 0.0:
+			_car_respawns.remove_at(i)
+			_cars_fill(_w.stars)
+	_gap_t -= delta
+	if _gap_t > 0.0 or (_queue_swat <= 0 and _queue_patrol <= 0):
+		return
+	var swat: bool = _queue_swat > 0
+	if _spawn_station_cop(swat):
+		if swat:
+			_queue_swat -= 1
+		else:
+			_queue_patrol -= 1
+		_gap_t = SPAWN_GAP_S
+	else:
+		_gap_t = 0.5   # refused (cap / staged build still running): try again in half a second
+
+
+## A cop died: a replacement comes out of the station KILL_RESPAWN_S later (nothing else ever adds police).
+func _on_cop_died(c: Node) -> void:
+	if _w == null or _w.stars <= 0:
+		return
+	_respawns.append([KILL_RESPAWN_S, c != null and bool(c.get("swat"))])
+
+
+## A destroyed police car is replaced by a new one from the station after KILL_RESPAWN_S.
+func _scan_car_losses() -> void:
+	for pc in _cars:
+		if not is_instance_valid(pc) or pc.car == null or not is_instance_valid(pc.car) or not pc.car.dead:
+			continue
+		var id: int = pc.get_instance_id()
+		if not _wrecks_seen.has(id):
+			_wrecks_seen[id] = true
+			_car_respawns.append(KILL_RESPAWN_S)
+
+
 func _fill(want: int, swat_want: int = 0) -> void:
 	var pl := _player()
 	if pl == null:
 		return
 	var scene: Node = get_tree().current_scene
-	want = mini(maxi(int(round(float(want) * _perf_scale())), mini(want, 2)), MAX_COPS)   # section 9: cap + frame-time scale (never under 2)
+	want = mini(want, MAX_COPS)   # section 9: cap + frame-time scale (never under 2)
 	swat_want = mini(swat_want, want)
 	# one cop per frame (building a cop = a whole Player body; several in ONE frame froze weak phones long enough for Android to kill the game)
 	var waited: int = 0   # a refused spawn waits; after about 10 s the next refill takes over
@@ -356,20 +604,31 @@ func _spawn_point(pl: Node3D) -> Vector3:
 	for i in 8:
 		var a: float = randf() * TAU
 		var p: Vector3 = pl.global_position + Vector3(cos(a), 0, sin(a)) * (SPAWN_DIST + randf_range(0.0, 12.0))
+		p = _on_street_level(p)
 		best = p
 		if cam == null or not cam.is_position_in_frustum(p + Vector3.UP * 1.0):
 			break
 	return best
 
 
+## Hilly city: a spawn point takes the height of the ground / bridge deck there, not the player's height.
+func _on_street_level(p: Vector3) -> Vector3:
+	if _NewCity.active:
+		p.y = _NewCity.road_y(p.x, p.z) + 0.05
+	return p
+
+
 # ───────────── cars ─────────────
 
 func _cars_fill(stars: int) -> void:
-	if stars < 1 or _filling_cars:
+	if stars < 1:
 		return
-	var want: int = mini(stars + 3, 10) if stars >= 3 else stars + 1   # 1 star: 1 car ... 3 stars: 4 cars ... 6 stars: 7
+	if _filling_cars:
+		_cars_recheck = true
+		return
+	var want: int = mini(stars + 3, 10) if stars >= 3 else stars + 2   # 1 star: 1 car ... 3 stars: 4 cars ... 6 stars: 7
 	want += mini(_backup, BACKUP_MAX) if stars >= 2 else 0   # radio backup in a long pursuit
-	want = mini(maxi(int(round(float(want) * _perf_scale())), 1), MAX_CARS - (1 if stars >= 6 else 0))   # section 9: cap + frame-time scale
+	want = mini(maxi(want, 1), MAX_CARS)   # section 9: cap + frame-time scale
 	_cars = _cars.filter(func(c): return is_instance_valid(c) and (c.car == null or not is_instance_valid(c.car) or not c.car.dead))   # an exploded car no longer counts: a new one comes
 	var pl := _player()
 	_filling_cars = true
@@ -404,7 +663,15 @@ func _cars_fill(stars: int) -> void:
 		pc.cop_out.connect(_on_cop_out)
 		_cars.append(pc)
 		_gunner_top_up()
+		if _cars.size() < want:   # the next car leaves the station SPAWN_GAP_S later (one by one)
+			await get_tree().create_timer(SPAWN_GAP_S).timeout
+			pl = _player()
+			if pl == null or _w == null or _w.stars <= 0:
+				break
 	_filling_cars = false
+	if _cars_recheck and _w != null and _w.stars > 0:
+		_cars_recheck = false
+		_cars_fill(_w.stars)
 
 
 ## Section 9: a free parking mark of the station (no car on it, not on screen when close) for a new police car.
@@ -452,7 +719,7 @@ func _on_cop_out(c: PoliceCop) -> void:
 
 ## Window gunners: every police car (not the Tiger: it has its roof gun) that has none yet and is still driving gets one while the cap allows.
 func _gunner_top_up() -> void:
-	if _w == null or _w.stars < GUNNER_FROM_STARS or _perf_scale() < 0.6:
+	if _w == null or _w.stars < GUNNER_FROM_STARS or false:
 		return
 	for pc in _cars:
 		if _gunner_count() >= MAX_GUNNERS:
@@ -497,7 +764,7 @@ func _lane_spot(pl: Node3D, dmin: float, dmax: float, hidden: bool) -> Dictionar
 		var d: float = p.distance_to(pxz)
 		if d < dmin or d > dmax:
 			continue
-		var p3 := Vector3(p.x, pl.global_position.y, p.y)
+		var p3 := _on_street_level(Vector3(p.x, pl.global_position.y, p.y))
 		if not _spot_free(p3, CAR_GAP):
 			continue
 		if hidden and cam != null and d < 100.0 and cam.is_position_in_frustum(p3 + Vector3.UP):
@@ -535,6 +802,7 @@ func _read_player(pl: Node3D) -> void:
 		_goal_vel = v as Vector3 if v is Vector3 else Vector3.ZERO
 
 
+var _lod: PoliceLod = null            # light cops (mannequins), see PoliceLod
 var _cull_woken: bool = true   # false while some cop may have his modifiers switched off by _cull_tick
 
 
@@ -545,22 +813,89 @@ func _wake_cops() -> void:
 	for c in _cops:
 		if is_instance_valid(c):
 			c.set_offscreen(false)
+			c.set_light(false)
+
+
+var _gate: AiRate.Gate = AiRate.Gate.new(1.6)   # AI rate (see AiRate): the director thinks at 1/1.6 of the AI rate (about 16 Hz at world 45)
+var _np_t: float = 0.0
 
 
 func _physics_process(delta: float) -> void:
+	if _w != null and _w.locked:
+		return
+	delta = _gate.step(delta)
+	if delta <= 0.0:
+		return
 	var _tm: int = GameMonitor.t0()
 	_physics_process_timed(delta)
 	GameMonitor.t1("PoliceDirector._physics_process", _tm)
 
 
+var _patrol: PoliceCar = null
+var _patrol_wait: float = 8.0
+var _patrol_busy: bool = false
+
+
+## One police car with one officer drives around the city while there are no stars.
+func _patrol_tick(delta: float, pl: Node3D) -> void:
+	if _patrol != null and is_instance_valid(_patrol) and _patrol.patrol:
+		return
+	_patrol_wait -= delta
+	if _patrol_wait > 0.0 or _patrol_busy or not _w._world_ok():
+		return
+	_patrol_wait = 15.0
+	var sp: Dictionary = _lane_spot(pl, 50.0, 150.0, true)
+	if sp.is_empty():
+		return
+	# the nearest lane to the spot found
+	var at := Vector2(sp["pos"].x, sp["pos"].z)
+	var best: float = INF
+	var ends := Vector2i.ZERO
+	for e in TrafficLanes.edge_count():
+		var n: Vector2i = TrafficLanes.edge_ends(e)
+		for pair in [n, Vector2i(n.y, n.x)]:
+			var lane: PackedVector2Array = TrafficLanes.lane_points(pair.x, pair.y)
+			var d: float = Geometry2D.get_closest_point_to_segment(at, TrafficLanes.to_world(lane[0]), TrafficLanes.to_world(lane[1])).distance_to(at)
+			var dir: Vector2 = TrafficLanes.to_world(lane[1]) - TrafficLanes.to_world(lane[0])
+			if d < best and dir.dot(Vector2(-sin(sp["heading"]), -cos(sp["heading"]))) > 0.0:
+				best = d
+				ends = pair
+	var pc := PoliceCar.spawn(get_tree().current_scene, PoliceCar.IDS[randi() % PoliceCar.IDS.size()], sp["pos"], sp["heading"], _w, 1, false)
+	if pc == null:
+		return
+	pc.cop_factory = _car_cop
+	pc.cop_out.connect(_on_cop_out)
+	pc.start_patrol(ends.x, ends.y)
+	_patrol = pc
+
+
 func _physics_process_timed(delta: float) -> void:
 	var pl := _player()
+	if pl != null and _w.stars <= 0 and PoliceGuard.finite(pl.global_position):
+		_patrol_tick(delta, pl)
+	if pl != null and PoliceGuard.finite(pl.global_position):
+		_np_t -= delta
+		if _w.stars > 0 or _np_t <= 0.0:   # perf: with no stars the player is read only 6 times a second
+			_np_t = 0.16
+			_read_player(pl)
+		_run_over_officers()   # with or without stars
 	if pl == null or _w.stars <= 0:
 		_wake_cops()   # no pursuit: nobody is culled any more (the off-screen test below only runs during one)
 		return
 	if not PoliceGuard.finite(pl.global_position):
 		return
 	_read_player(pl)
+	if _w.is_dead():
+		if not _dead_seen:   # the police killed / saw him die: they stay where they are and come for him from here
+			_dead_seen = true
+			_death_pos = pl.global_position
+			_intel.see(_death_pos, Vector3.ZERO)
+			_hunt = true
+			_intel.hunt = true
+	else:
+		_dead_seen = false
+	_scan_car_losses()
+	_stagger_tick(delta)
 	if not _goal_vel.is_finite():
 		_goal_vel = Vector3.ZERO
 	var skip: Array[RID] = []
@@ -588,12 +923,7 @@ func _physics_process_timed(delta: float) -> void:
 	_tiger_gun(pl, delta)
 	_gunners_tick(pl, delta)
 	_radio_tick(delta)
-	if _w.stars >= 2 and _w.stars <= 6:   # a long pursuit: the cops call more cars by radio
-		_backup_t += delta
-		if _backup_t >= BACKUP_EVERY and _backup < BACKUP_MAX:
-			_backup_t = 0.0
-			_backup += 1
-			_cars_fill(_w.stars)
+	# no radio backup any more: new police only come when one was killed (see _on_cop_died / _scan_car_losses)
 	_role_t -= delta
 	if _role_t <= 0.0:
 		_role_t = ROLE_S
@@ -610,8 +940,6 @@ func _physics_process_timed(delta: float) -> void:
 	_refill_t += delta
 	if _refill_t >= REFILL_S:
 		_refill_t = 0.0
-		_fill(int(COPS_FOR.get(_w.stars, 1)), int(SWAT_FOR.get(_w.stars, 0)))
-		_cars_fill(_w.stars)
 		_gunner_top_up()
 		if _w.stars >= 6:
 			_arm_rpg()
@@ -619,6 +947,28 @@ func _physics_process_timed(delta: float) -> void:
 	if _car_t <= 0.0:
 		_car_t = 1.5
 		_relocate_far(pl)
+
+
+## Every officer (squad, station guards, gunners on foot) can be run over. The box follows the size of the car (the M-ATV is long).
+func _run_over_officers() -> void:
+	if _pcar == null or not is_instance_valid(_pcar):
+		return
+	var v: Vector3 = _pcar.linear_velocity
+	if not v.is_finite() or v.length() < COP_RAGDOLL_SPEED:
+		return
+	var big: bool = _pcar_node != null and String(_pcar_node.get("car_id")) == "matv"
+	var hx: float = 2.1 if big else 1.5
+	var hz: float = (4.6 if big else 3.1) + v.length() * 0.03   # a fast car must not skip over him between two ticks
+	var inv: Transform3D = _pcar.global_transform.affine_inverse()
+	for c in get_tree().get_nodes_in_group("police"):
+		if not (c is PoliceCop) or not c.alive or c.mount_car != null:
+			continue
+		var rel: Vector3 = c.global_position - _pcar.global_position
+		if rel.length_squared() > 49.0 or rel.dot(v) <= 0.0:
+			continue
+		var l: Vector3 = inv * c.global_position
+		if absf(l.x) < hx and absf(l.z) < hz and absf(l.y) < 2.6:
+			c.run_over(v.length(), v.normalized())
 
 
 var _ram_touch: Dictionary = {}   # police cars the player's car touched in the last frame (a hit is fresh the first frame)
@@ -637,18 +987,6 @@ func _player_rams(delta: float) -> void:
 		return
 	# FIX: this used to return when the player's car was slower than RUN_OVER_SPEED, so a police car that drove INTO a slow / parked player car
 	# was never resolved (nothing pushed it out = it sat inside the car). Only the running-over of officers needs the speed; car-to-car always runs.
-	var inv: Transform3D = _pcar.global_transform.affine_inverse()
-	for c in _cops.duplicate():
-		if spd < COP_RAGDOLL_SPEED:
-			break
-		if not is_instance_valid(c) or not c.alive or c.exiting:
-			continue
-		var rel: Vector3 = c.global_position - _pcar.global_position
-		if rel.length_squared() > 25.0 or rel.dot(v) <= 0.0:
-			continue
-		var l: Vector3 = inv * c.global_position
-		if absf(l.x) < 1.5 and absf(l.z) < 3.1 and absf(l.y) < 2.2:
-			c.run_over(spd, v.normalized())
 	# police cars: real crash physics (CrashPhysics): contact point, both masses, spin, friction; the car is not just "shoved"
 	for pc in _cars:
 		if not is_instance_valid(pc) or pc.car == null or not is_instance_valid(pc.car):
@@ -725,6 +1063,10 @@ func _assign_roles() -> void:
 		if not pc.is_driving() and pc.role != &"intercept":
 			continue
 		var d: float = pc.xz().distance_to(g)
+		if _in_car and v.length() <= 5.0 and _w.stars >= 2 and i < 4:
+			pc.role = &"box"   # he is slow / stopped: front, back, left, right
+			pc.box_slot = i
+			continue
 		if not moving:
 			pc.role = &"chase"
 			continue
@@ -748,7 +1090,8 @@ func _assign_roles() -> void:
 				pc.role = &"chase"
 			elif pc.role != &"chase" or not behind:
 				pc.role = &"intercept"
-				pc.ahead_k = 1.0 + 0.7 * float(k_int)
+				pc.ahead_k = 1.0 + 0.5 * float(k_int)
+				pc.cut_angle = [0.0, 0.6, -0.6][k_int % 3]   # straight ahead, then the side streets
 				k_int += 1
 	# the new orders to the cars are said over the radio (one per second at most)
 	for i in sorted.size():
@@ -994,7 +1337,7 @@ func _recycle() -> void:
 			continue
 		var p: Vector3 = c.global_position
 		var broken: bool = not PoliceGuard.finite(p) or p.y < _goal.y - 80.0
-		if broken or (p.distance_to(_goal) > COP_LOST and (cam == null or not cam.is_position_in_frustum(p))):
+		if broken:   # far cops are NOT recycled any more: they keep walking to him (a recycled cop used to reappear next to him)
 			_drop_ai(c)
 			_cops.remove_at(i)
 			if broken:
@@ -1043,7 +1386,7 @@ func _perf_tick_timed() -> void:
 		if pc.has_gunner():   # the gunner follows the car's level of detail
 			pc.gunner.visible = pc.car.lod < 2
 			pc.gunner.set_far(pc.car.lod > 0)
-	if _perf_scale() < 0.5 and _cars.size() > 1:
+	if false and _cars.size() > 1:
 		for pc in _cars:
 			if is_instance_valid(pc) and pc.is_driving() and pc.xz().distance_to(g) > LOD_FAR and pc != _tiger() \
 					and (cam == null or not cam.is_position_in_frustum(pc.car.global_position)):
@@ -1079,11 +1422,20 @@ func _cull_tick_timed() -> void:
 			var chest: Vector3 = feet + Vector3.UP * 0.9
 			on = cam.is_position_in_frustum(chest) or cam.is_position_in_frustum(feet + Vector3.UP * 0.1) or cam.is_position_in_frustum(feet + Vector3.UP * 1.8) \
 					or cam.is_position_in_frustum(chest + side) or cam.is_position_in_frustum(chest - side)
+			if not on and feet.distance_to(cp) < CULL_PREWAKE:   # about to enter the view (the camera turns fast): wake him before he is seen
+				var to_c: Vector3 = (feet - cp).normalized()
+				on = to_c.dot(-cam.global_basis.z) > -0.2
 		c.set_offscreen(not on)
+	if _lod != null:
+		_lod.assign(_cops, cam, _perf_scale())
 
 
 ## A car left far behind (and off screen) is put back on a street near the player, so the chase never ends just because he was faster.
 func _relocate_far(pl: Node3D) -> void:
+	if true:
+		return   # cars are never teleported next to the player: they drive from the station
+	if _hunt:
+		return   # they come from where they are: no car is put on a street next to the respawned player
 	var cam: Camera3D = get_viewport().get_camera_3d()
 	for pc in _cars:
 		if not is_instance_valid(pc) or not pc.is_driving() or not pc.exit_path.is_empty():
@@ -1102,9 +1454,15 @@ func _relocate_far(pl: Node3D) -> void:
 
 ## Every cop thinks about every THINK seconds, but only a few per frame (no spike of raycasts / routes in one frame).
 func _process(delta: float) -> void:
+	if _w != null and _w.locked:
+		return
 	var _tm: int = GameMonitor.t0()
 	_process_timed(delta)
 	GameMonitor.t1("PoliceDirector._process (تفكير الشرطة + إطلاق)", _tm)
+	if _lod != null:
+		_lod.sync(_cops, delta)
+	if _w != null and _w.stars <= 0:
+		_idle_refill(delta)
 
 
 func _process_timed(delta: float) -> void:
@@ -1143,7 +1501,7 @@ func _process_timed(delta: float) -> void:
 		d = c.global_position.distance_to(_goal)
 		_last_d[cid] = d
 		var sees: bool = false
-		if d < 70.0:
+		if d < 50.0:   # perf: one ray per think only from 50 m (was 70)
 			var space := c.get_world_3d().direct_space_state
 			var q := PoliceGun.ray(c.eye(), _goal + Vector3.UP * 1.2)
 			sees = space.intersect_ray(q).is_empty()
@@ -1174,7 +1532,7 @@ func _shoot(c: PoliceCop, pl: Node3D, d: float, dt: float) -> void:
 		c.look_at_point(_goal, true)
 		var lead: Vector3 = _goal + _goal_vel * clampf(d / 22.0, 0.0, 1.6) + Vector3.UP * 0.8
 		var wc: Node = c.body.get_node_or_null("Weapons") if c.body != null else null
-		if wc != null and not c._offscreen:
+		if wc != null and not c._offscreen and not c._light:
 			wc.call("puppet_fire")
 		PoliceGun.rocket(get_tree().current_scene, c.chest() + Vector3.UP * 0.2, lead)
 		var w := WantedSystem.of(self)
@@ -1188,9 +1546,14 @@ func _shoot(c: PoliceCop, pl: Node3D, d: float, dt: float) -> void:
 		var idx: int = _pick_tyre(c)
 		if idx >= 0:
 			var spd: float = Vector2(_goal_vel.x, _goal_vel.z).length()
-			var chance: float = 0.5 * c.accuracy * c.acc_mul * clampf(1.0 - spd / 45.0, 0.3, 1.0) * clampf(1.3 - d / TYRE_RANGE, 0.4, 1.0)   # tyres are tougher: half the old chance
+			var chance: float = 0.08 * c.accuracy * c.acc_mul * clampf(1.0 - spd / 30.0, 0.1, 1.0) * clampf(1.3 - d / TYRE_RANGE, 0.3, 1.0)   # a small, moving target: most rounds miss
+			if Time.get_ticks_msec() - _flat_ms < TYRE_GAP_MS:
+				chance = 0.0   # never two flats close together
+			var before: int = _tyres_flat()
 			if c.fire_tyre(_pcar_node, idx, _tyre_pos(idx), chance):
 				c.look_at_point(_tyre_pos(idx), true)
+				if _tyres_flat() > before:
+					_flat_ms = Time.get_ticks_msec()
 		return
 	# lethal force: no fine, he is shot (the player's death by police takes all his money: PoliceFine)
 	c.look_at_point(_goal, true)

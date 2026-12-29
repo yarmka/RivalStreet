@@ -15,13 +15,23 @@ extends CanvasLayer
 
 const PP = preload("res://ui/PlayerProfile.gd")
 
-const BGS = [
-	preload("res://ui/loading/bg1.webp"),
-	preload("res://ui/loading/bg2.webp"),
-	preload("res://ui/loading/bg3.webp"),
-	preload("res://ui/loading/bg4.webp"),
-	preload("res://ui/loading/bg5.webp"),
+const BG_PATHS: Array[String] = [
+	"res://ui/loading/bg1.webp",
+	"res://ui/loading/bg2.webp",
+	"res://ui/loading/bg3.webp",
+	"res://ui/loading/bg4.webp",
+	"res://ui/loading/bg5.webp",
 ]
+# بدون الأصول تبقى القائمة فاضية (خلفية سادة) بدل ما يفشل تحميل السكربت كله
+static var BGS: Array = _load_bgs()
+
+
+static func _load_bgs() -> Array:
+	var out: Array = []
+	for p in BG_PATHS:
+		if ResourceLoader.exists(p):
+			out.append(load(p))
+	return out
 
 const TIPS: Array[String] = [
 	"اضغط على زر البوس لعرض اللاعبين وكتمهم.",
@@ -84,6 +94,7 @@ var _kb_shift := 0.0
 func _ready() -> void:
 	layer = 300
 	process_mode = Node.PROCESS_MODE_ALWAYS
+	add_to_group("loading_screen")   # CrashGuard: frames are slow while a loading screen is up, that is not a "heavy phone"
 	_k = clampf(get_viewport().get_visible_rect().size.y / 720.0, 0.5, 2.0)
 	_font = SystemFont.new()
 	_font.font_names = PackedStringArray(["Noto Sans Arabic UI", "Noto Sans Arabic", "Noto Naskh Arabic", "Roboto", "Arial"])
@@ -114,8 +125,9 @@ func _ready() -> void:
 		tr.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		_bg_holder.add_child(tr)
 		_layers.append(tr)
-	_img_i = randi() % BGS.size()
-	_layers[0].texture = BGS[_img_i]
+	if not BGS.is_empty():
+		_img_i = randi() % BGS.size()
+		_layers[0].texture = BGS[_img_i]
 	_layers[1].modulate.a = 0.0
 
 	# تعتيم خفيف من الأسفل ليبان النص فوق أي صورة
@@ -241,6 +253,9 @@ func _ready() -> void:
 	right.add_child(spin)
 
 	_build_name_card()
+	var badge := Label.new()   # admin only: Rust or GDScript (ui/EngineBadge.gd)
+	badge.set_script(preload("res://ui/EngineBadge.gd"))
+	_root.add_child(badge)
 	_root.visible = false
 
 
@@ -478,9 +493,10 @@ func _restart_backgrounds() -> void:
 	if _bg_tw != null and _bg_tw.is_valid():
 		_bg_tw.kill()
 	# كل مرة تفتح الشاشة نبدأ بصورة مختلفة
-	_img_i = (_img_i + 1 + randi() % maxi(1, BGS.size() - 1)) % BGS.size()
 	_front = 0
-	_layers[0].texture = BGS[_img_i]
+	if not BGS.is_empty():
+		_img_i = (_img_i + 1 + randi() % maxi(1, BGS.size() - 1)) % BGS.size()
+		_layers[0].texture = BGS[_img_i]
 	_layers[0].modulate.a = 1.0
 	_layers[1].modulate.a = 0.0
 	_ages = [0.0, 0.0]
@@ -489,6 +505,8 @@ func _restart_backgrounds() -> void:
 
 
 func _advance_bg() -> void:
+	if BGS.is_empty():
+		return
 	var old := _front
 	var nxt := 1 - _front
 	_img_i = (_img_i + 1) % BGS.size()

@@ -28,6 +28,7 @@ const LINES := {   # key: [english, arabic]
 	"car_intercept": ["Blocking the road ahead!", "بسدّ الطريق قدامه!"],
 	"car_pit": ["PIT maneuver, going in!", "بقلبه بالـPIT!"],
 	"car_squeeze": ["Boxing him in, slow him down!", "بحصره، بطّئه!"],
+	"car_box": ["Surround him!", "طوّقوه!"],
 	"car_chase": ["On his tail!", "ورا ورا!"],
 	"gunner": ["Lean out and fire!", "طلّع من الشباك ونزّل عليه!"],
 	"spotted": ["Suspect spotted!", "شفته! شفته!"],

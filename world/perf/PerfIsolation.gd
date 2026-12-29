@@ -346,9 +346,10 @@ func run_isolation_test() -> void:
 	# ---- restore everything + auto save
 	GS.set_value("dynamic_res", dyn_old)
 	Engine.max_fps = fps_old
-	DisplayServer.window_set_vsync_mode(vsync_old)
+	if DisplayServer.window_get_vsync_mode() != vsync_old:   # same mode again = swap chain rebuilt for nothing
+		DisplayServer.window_set_vsync_mode(vsync_old)
 	GS.apply_graphics(get_tree())
-	RenderingServer.viewport_set_measure_render_time(vp, _recording)
+	RenderingServer.viewport_set_measure_render_time(vp, false)
 	label.text = "انتهى الاختبار. جاري الحفظ التلقائي ..."
 	var save_msg: String = _auto_save()
 	label.text = "انتهى الاختبار.\n" + save_msg

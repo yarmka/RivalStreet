@@ -60,12 +60,12 @@ func _think_timed(dt: float, pl: Vector3, pvel: Vector3, in_car: bool) -> float:
 	if d <= KEEP_DIST + 1.0 and role != &"flank":
 		cop.stop_moving()
 		return d
-	var covers: bool = (cop.swat and squad != &"front") or cop.is_hurt() or squad == &"fire"   # the front man pushes on; the covering fire hides between bursts
+	var covers: bool = ((cop.swat or squad == &"flank_l" or squad == &"flank_r") and squad != &"front") or cop.is_hurt() or squad == &"fire"   # the front man pushes on; the covering fire hides between bursts
 	if covers and d < 34.0 and d > 7.0 and not in_car:   # SWAT: expose (advance + shoot) 2-3.5 s, then take cover 2 s
 		_cov_t -= dt
 		if _cov_t <= 0.0:
 			_cov_hide = not _cov_hide
-			_cov_t = 2.0 if _cov_hide else randf_range(2.0, 3.5)
+			_cov_t = 1.3 if _cov_hide else randf_range(2.5, 4.0)
 			_cover = _find_cover(me, pl) if _cov_hide else Vector2(INF, INF)
 		if _cov_hide and _cover.x != INF:
 			if me.distance_to(_cover) > 0.8:
@@ -74,18 +74,25 @@ func _think_timed(dt: float, pl: Vector3, pvel: Vector3, in_car: bool) -> float:
 				cop.stop_moving()
 			return d
 	var aim: Vector2 = g
+	if not in_car and pspeed > 1.5 and d > 10.0:   # running away on foot: head for where he is going (cut him off), not where he is
+		aim = g + Vector2(pvel.x, pvel.z) * clampf(d / 12.0, 0.4, 1.6)
+	var aim_base: Vector2 = aim
 	if role == &"flank" and d < 50.0:
 		# own slot; blocked: try a little to each side, then closer
 		for off in [Vector2(0.0, 1.0), Vector2(0.45, 1.0), Vector2(-0.45, 1.0), Vector2(0.0, 0.6)]:
 			var a: float = slot + off.x
-			var spot: Vector2 = g + Vector2(cos(a), sin(a)) * ring * off.y
-			if _clear_flat(g, spot, 0.9):
+			var spot: Vector2 = aim_base + Vector2(cos(a), sin(a)) * ring * off.y
+			if _clear_flat(aim_base, spot, 0.9):
 				aim = spot
 				break
 		if me.distance_to(aim) < 1.2:
 			cop.stop_moving()
 			return d
 	var mode: StringName = &"run" if d > (7.0 if squad == &"front" else 12.0) else &"walk"
+	if d > 70.0:
+		mode = &"dash"   # coming out of the station: fast
+	elif d > 28.0:
+		mode = &"sprint"
 	_track_progress(dt, me)
 	if _detour > 0.0:
 		_detour -= dt
@@ -143,7 +150,7 @@ func _find_cover(me: Vector2, pl: Vector3) -> Vector2:
 		if p.distance_to(Vector2(pl.x, pl.z)) < 6.0:
 			continue
 		var from := Vector3(p.x, y, p.y)
-		if not space.intersect_ray(PoliceGun.ray(from, to)).is_empty() and _clear_flat(me, p, 0.9) and r < bd:
+		if r < bd and not space.intersect_ray(PoliceGun.ray(from, to)).is_empty() and _clear_flat(me, p, 0.9):   # distance first: no rays for a spot that cannot win
 			bd = r
 			best = p
 	return best

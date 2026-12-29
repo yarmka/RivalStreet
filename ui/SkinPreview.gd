@@ -125,7 +125,7 @@ func _sync_mode() -> void:
 
 
 func _build_model() -> void:
-	var scene := load(MODEL_PATH) as PackedScene
+	var scene := ResourceTrace.load_res(MODEL_PATH) as PackedScene
 	if scene == null:
 		failed.emit()
 		return

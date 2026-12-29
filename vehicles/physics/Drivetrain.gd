@@ -12,10 +12,10 @@ const ABS_SHARE := 0.97          # ABS keeps the brake force under this share of
 
 ## Drive force at the tread (N, all driven wheels together): torque curve through the gear, never above the launch limit, soft speed limiter at
 ## max_speed (the top speed of limited cars), cut while shifting, damaged engines (dpf < 1) give less.
-static func engine_force(ws: float, gear_top_v: float, tq: Array, tq_norm: float, power: float, launch: float, max_speed: float, dpf: float, thr: float, shifting: bool) -> float:
+static func engine_force(ws: float, gear_top_v: float, tq: Array, tq_norm: float, power: float, launch: float, max_speed: float, dpf: float, thr: float, shifting: bool, shift_k: float = -1.0) -> float:
 	var lim_v: float = max_speed * (0.55 + 0.45 * dpf)
 	var f: float = minf(launch, power * EFF * CarPerf.torque_rel(ws / gear_top_v, tq) / (tq_norm * gear_top_v))
-	return f * dpf * clampf((lim_v - ws) / (0.03 * max_speed), 0.0, 1.0) * (SHIFT_CUT if shifting else 1.0) * thr
+	return f * dpf * clampf((lim_v - ws) / (0.03 * max_speed), 0.0, 1.0) * (shift_k if shift_k >= 0.0 else (SHIFT_CUT if shifting else 1.0)) * thr
 
 
 ## Share of the drive each wheel gets: [FL, FR, RL, RR], the four add up to 1.

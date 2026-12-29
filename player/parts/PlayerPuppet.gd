@@ -27,6 +27,7 @@ func _puppet_ready() -> void:
 	# ragdoll for the remote body: when its owner dies it falls limp on every device
 	if _target_skeleton != null:
 		_ragdoll = RagdollController.new()
+		_ragdoll.idle_detached = true   # no PhysicalBone3D in the physics world while alive (see RagdollController)
 		_ragdoll.build(_target_skeleton)
 	# movement modules of a remote body: only the body reaction works here (it plays what LanNet._react receives); the rest never runs
 	_mv_hub = MovementHub.new()
@@ -63,6 +64,15 @@ func _puppet_anim_write() -> void:
 
 ## Called every rendered frame by LanNet for a remote body: the walk / strafe blend glides to the last received value (no 20 Hz stepping).
 func puppet_anim_tick(delta: float) -> void:
+	# section 7: foot IK and turn inertia on the remote body too (computed here from its synced motion)
+	if _mv_hub != null and not puppet_dead and puppet_fall_state == 0:
+		var turn: Object = _mv_hub.get_module("turn_dynamics")
+		if turn != null and turn.enabled and visual_root != null:
+			turn.call("puppet_step", delta, visual_root.global_rotation.y, _pp_gait_c)
+			turn.call("frame_step", delta)
+		var ik: Object = _mv_hub.get_module("foot_ik")
+		if ik != null and ik.enabled:
+			ik.call("frame_step", delta)
 	if not _pp_have or _anim_tree == null or not _anim_tree.active or puppet_dead or puppet_fall_state != 0:
 		return
 	var w: float = 1.0 - exp(-delta * 14.0)
@@ -90,8 +100,10 @@ func puppet_apply(a: Array) -> void:
 	_puppet_anim_write()
 	_set_time_scale(&"locomotion", float(a[3]))
 	_set_time_scale(&"strafe", float(a[4]))
-	if st in [&"sneak_walk", &"land", &"jump", &"run_jump", &"roll", &"mine"] or SWIM_CLIP_STATES.has(String(st)) or IdleTurnData.is_state(st):   # idle_turn_*: the turn clip plays at the owner's speed
+	if st in [&"sneak_walk", &"land", &"jump", &"run_jump", &"roll"] or SWIM_CLIP_STATES.has(String(st)) or IdleTurnData.is_state(st):   # idle_turn_*: the turn clip plays at the owner's speed
 		_set_time_scale(st, float(a[5]))
+	elif st == &"running_slide":   # 0 = the owner holds the slide pose on a slope (_set_time_scale cannot go to 0)
+		_anim_tree.set("parameters/running_slide/ts/scale", clampf(float(a[5]), 0.0, 3.0))
 	if a.size() >= 10:
 		_pitch = float(a[6])
 		weapon_aim = bool(a[7])
@@ -120,7 +132,7 @@ func car_begin() -> void:
 	if car_busy or is_puppet:
 		return
 	car_busy = true
-	controls_locked = true
+	set_lock(&"car", true)
 	velocity = Vector3.ZERO
 	_car_saved = {"layer": collision_layer, "mask": collision_mask, "vpos": visual_root.position}
 	collision_layer = 0
@@ -137,7 +149,7 @@ func car_end(pos: Vector3, heading_yaw: float) -> void:
 	if not car_busy:
 		return
 	car_busy = false
-	controls_locked = false
+	set_lock(&"car", false)
 	collision_layer = int(_car_saved.get("layer", collision_layer))
 	collision_mask = int(_car_saved.get("mask", collision_mask))
 	visual_root.position = _car_saved.get("vpos", Vector3.ZERO)
@@ -160,7 +172,7 @@ func car_eject(hips: Vector3) -> void:
 	if not car_busy:
 		return
 	car_busy = false
-	controls_locked = false
+	set_lock(&"car", false)
 	collision_layer = int(_car_saved.get("layer", collision_layer))
 	collision_mask = int(_car_saved.get("mask", collision_mask))
 	var vt := visual_root.global_transform
@@ -184,13 +196,18 @@ func puppet_fall(state: int, pos: Vector3, vel: Vector3, impulse: Vector3, yaw: 
 	set_meta("fall_ms", Time.get_ticks_msec())
 	if state == 1:
 		_puppet_cancel_getup()
+		_puppet_getup_end_ms = -100000   # a new fall: the get-up after it must play even if it comes soon
 		puppet_fall_state = state
 		if _anim_tree != null:
 			_anim_tree.active = false
 		if _head_look != null:
 			_head_look.active = false
-		if _ragdoll != null:
-			_ragdoll.start(vel, impulse)
+		_puppet_go_limp(vel, impulse)
+		return
+	# physical get-up (dur 0): the ragdoll stays on and follows the owner's pose stream. Also a late joiner's first sight of it.
+	if (state == 2 or state == 3) and dur <= 0.5 and _ragdoll != null:
+		_puppet_go_limp(Vector3.ZERO, Vector3.ZERO)
+		puppet_fall_state = state
 		return
 	if (state == 2 or state == 3) and _puppet_begin_getup(state == 2, pos, yaw, dur):
 		puppet_fall_state = state
@@ -200,9 +217,28 @@ func puppet_fall(state: int, pos: Vector3, vel: Vector3, impulse: Vector3, yaw: 
 		_puppet_getup_end_ms = Time.get_ticks_msec()
 	puppet_fall_state = state
 	_puppet_cancel_getup()
-	if _ragdoll != null:
+	var handover := false
+	if _ragdoll != null and _ragdoll.active:   # end of a physical get-up: blend from the ragdoll pose, like the owner does
+		_ensure_getup_blend()
+		_getup_blend.capture(_target_skeleton, _ragdoll)
 		_ragdoll.stop()
+		handover = true
+	if _pose_sync != null:
+		_pose_sync.clear()
 	_puppet_resume_tree()
+	if handover:
+		_getup_blend.arm(_target_skeleton, 0.35)
+
+
+func _puppet_go_limp(vel: Vector3, impulse: Vector3) -> void:
+	if _anim_tree != null:
+		_anim_tree.active = false
+	if _head_look != null:
+		_head_look.active = false
+	if _ragdoll != null and not _ragdoll.active:   # already limp (a failed get-up): do not restart the simulation
+		_ragdoll.set_knock_muscles()
+		_ragdoll.set_brace(1.0)
+		_ragdoll.start(vel, impulse)
 
 
 func _puppet_resume_tree() -> void:

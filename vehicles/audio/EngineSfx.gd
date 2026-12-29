@@ -27,6 +27,8 @@ const RUN_AT := 0.80                                      # the start recording 
 const LOOP_RPM := [1000.0, 2000.0, 3200.0, 4600.0, 6400.0]
 const LOOP_GAIN := [0.9, 0.9, 0.85, 0.8, 0.75]
 const IDLE_VOL := 0.85   # idle louder (was 0.55)
+const IDLE_MULT := {"challenger": 2.6}   # per-car idle loudness factor (Challenger: twice as loud)
+const START_MULT := {"challenger": 2.0}  # per-car loudness factor of the start-up clip (Challenger: twice as loud)
 const REV_VOL := 0.26   # gas / rev layers softer (was 0.5)
 const BUS_NAME := "CarEngine"
 const SLAM_VOL := 0.05       # the "throttle stomp" layer (eng_rev_loop.ogg, ~2400 rpm recording); 0 switches it off
@@ -79,6 +81,52 @@ var _bov_cd := 0.0
 var _rev_duck := 1.0                         # the loops step back while a stomp clip plays (the clip already has its own engine body)
 
 const STOMP_VOL := 0.7
+
+## ---- rev_set (BMW M5): 6 recorded rpm levels (eng_<set>_r1..r6.wav, seamless loops) cross-faded by the engine rpm + separate throttle-stomp one-shots (eng_<set>_stomp1..N.wav) ----
+const REV_LEVEL_RPM := [1300.0, 2300.0, 3400.0, 4500.0, 5700.0, 6800.0]   # rpm each level sits at (cross-fade centres)
+const RL_SETS := {   # per-set overrides: "rpm" = cross-fade centres, "ref" = rpm the recordings were flattened to (pitch = (rpm / ref) ^ pow), "pmin"/"pmax" = pitch clamp
+	"challenger": {"rpm": [1200.0, 2200.0, 3300.0, 4500.0, 5700.0, 6800.0], "ref": 2600.0, "pow": 0.45, "pmin": 0.75, "pmax": 1.32, "idle_boost": 1.0, "vol": 3.0, "hold": true, "lift_k": 1.8, "lv_gain": [1.0, 1.0, 1.05, 1.15, 1.3, 1.4], "hi_edge": 0.15, "limiter": false, "free_rev": 2600.0, "no_slam": true, "bmw_hi": 0.3},   # vol = x3 louder rev layers; hold = the rev layers stay on when the pedal is released (no drop to the idle sound); lift_k = how slowly the revs (and so the sound) fall after a release
+}
+const RL_VOL := 0.55           # master volume of the rpm levels
+const BMW_HI_LOOP := "eng_s4.wav"   # the BMW's high-rpm loop (6400 rpm): the sets with "bmw_hi" play it ON TOP of their own high-rpm levels (nothing of either sound is removed or turned down)
+const BMW_HI_FROM := 0.50      # it fades in between these two rev levels (0 = idle .. 1 = redline) ...
+const BMW_HI_TO := 0.85        # ... and is fully there at the top
+const RL_PITCH_POW := 0.55     # pitch = (rpm / level rpm) ^ this (gentle: the loops stay natural)
+const M5_STOMP_VOL := 0.7      # volume of one stomp clip
+const STOMP_MAX_SPEED := 10.0  # m/s: faster than this a pedal press does not trigger a stomp
+const STOMP_COOLDOWN := 0.35   # s between two stomps
+const STOMP_ARM := 0.25        # the pedal counts as released below this
+const STOMP_PRESS := 0.6       # pedal level that counts as pressed
+const STOMP_TAP_MAX := 0.30    # s: pressed + released within this = a TAP -> the whole stomp; held longer then released -> only the END (second half) of a stomp; held = no stomp, the rpm sound just continues
+const IDLE_LV_BOOST := 1.25    # idle recording a bit louder on cars with rev_set (the car coasts on the idle sound)
+const IDLE_LV_PITCH := 0.12    # idle pitch rise with revs on those cars (normal cars: 0.3)
+var _rl_rpm: Array = REV_LEVEL_RPM
+var _rl_ref := 0.0   # 0 = old per-level pitch (M5)
+var _rl_pow := RL_PITCH_POW
+var _rl_pmin := 0.85
+var _rl_pmax := 1.25
+var _rl_idle_boost := IDLE_LV_BOOST
+var _rl_vol := 1.0
+var _rl_hold := false
+var _rl_lift_k := 0.0
+var _rl_gain: Array = []   # per-level loudness factor (the high-rpm recordings of the Challenger are quiet)
+var _rl_hi_edge := 0.0     # extra loudness at the end of a gear (high revs)
+var _bmw_hi_vol := 0.0     # >0: volume of the BMW high-rpm layer on top of the recorded levels (Challenger)
+var _bmw_hi_p: AudioStreamPlayer = null
+var _rl_free_rev := 0.0   # >0: how far the revs climb with the pedal while the car is (almost) standing (Challenger: low, no thin whine at the launch)
+var _rl_limiter := true    # false = no 11 Hz on/off rev-limiter chatter (Challenger: it buzzed at high rpm)
+var rev_set := ""              # set BEFORE add_child (e.g. "m5"); "" = the normal synthesised layers
+var _lv: Array[AudioStreamPlayer] = []
+var _stomp_clips: Array[AudioStreamPlayer] = []   # whole clips (tap)
+var _stomp_ends: Array[AudioStreamPlayer] = []    # second halves (release after a hold)
+var _pedal_down := false
+var _pedal_t := 0.0
+var _stomp_bag: Array[int] = []
+var _stomp_last := -1
+var _stomp_cur: AudioStreamPlayer = null
+var _stomp_fading: Array[AudioStreamPlayer] = []
+var _stomp_hold := 0.0
+var _stomp_cd := 0.0
 const STOMP_DUCK := 0.55
 const HI_START_VOL := 0.8     # one-shot with the stomp + the start of the revs (eng_<prefix>_hi_start.wav), plays into the hi loop
 const HI_END_VOL := 0.8       # one-shot when the revs fall (eng_<prefix>_hi_end.wav)
@@ -104,6 +152,9 @@ static func _ensure_bus() -> StringName:
 	var lp := AudioEffectLowPassFilter.new()
 	lp.cutoff_hz = HISS_CUTOFF
 	AudioServer.add_bus_effect(i, lp)
+	var lim := AudioEffectHardLimiter.new()   # the Challenger rev layers are x3: the limiter catches any peak above -1 dB
+	lim.ceiling_db = -1.0
+	AudioServer.add_bus_effect(i, lim)
 	return BUS_NAME
 
 
@@ -123,7 +174,59 @@ func _ready() -> void:
 	var all_ok := true
 	if prefix != "" and not BMW_REV.has(prefix) and ResourceLoader.exists(PATH + "eng_%s_rev0.wav" % prefix):
 		_acc_p = _loop(PATH + "eng_%s_rev0.wav" % prefix)
-	for i in (0 if _acc_p != null else 5):
+	if rev_set != "":
+		if RL_SETS.has(rev_set):
+			var cfg: Dictionary = RL_SETS[rev_set]
+			_rl_rpm = cfg["rpm"]
+			_rl_ref = float(cfg["ref"])
+			_rl_pow = float(cfg["pow"])
+			_rl_pmin = float(cfg["pmin"])
+			_rl_pmax = float(cfg["pmax"])
+			_rl_idle_boost = float(cfg["idle_boost"])
+			_rl_vol = float(cfg.get("vol", 1.0))
+			_rl_hold = bool(cfg.get("hold", false))
+			_rl_lift_k = float(cfg.get("lift_k", 0.0))
+			_rl_gain = cfg.get("lv_gain", [])
+			_rl_hi_edge = float(cfg.get("hi_edge", 0.0))
+			_rl_limiter = bool(cfg.get("limiter", true))
+			_rl_free_rev = float(cfg.get("free_rev", 0.0))
+			_bmw_hi_vol = float(cfg.get("bmw_hi", 0.0))
+			if bool(cfg.get("no_slam", false)) and _slam_p != null:
+				_slam_p.queue_free()   # the BMW raw rev loop pitched up to x1.9 at the launch = the whine
+				_slam_p = null
+		var all_lv := true
+		for i in _rl_rpm.size():
+			if not ResourceLoader.exists(PATH + "eng_%s_r%d.wav" % [rev_set, i + 1]):
+				all_lv = false
+		if all_lv:
+			for i in _rl_rpm.size():
+				var lvp := _loop(PATH + "eng_%s_r%d.wav" % [rev_set, i + 1])
+				if lvp == null:
+					all_lv = false
+					break
+				_lv.append(lvp)
+		if not all_lv:
+			for q in _lv:
+				q.queue_free()
+			_lv.clear()   # incomplete set: fall back to the normal layers (never silent)
+		if _bmw_hi_vol > 0.0 and not _lv.is_empty():
+			_bmw_hi_p = _loop(PATH + BMW_HI_LOOP, false)   # missing file = just no extra layer, the car's own sound is untouched
+		for k in range(1, 9):
+			var sp := PATH + "eng_%s_stomp%d.wav" % [rev_set, k]
+			if not ResourceLoader.exists(sp):
+				break
+			var sc := _mk(sp, M5_STOMP_VOL)
+			if sc != null:
+				_stomp_clips.append(sc)
+				var ep := PATH + "eng_%s_stomp%d_end.wav" % [rev_set, k]
+				if ResourceLoader.exists(ep):
+					var ec := _mk(ep, M5_STOMP_VOL)
+					if ec != null:
+						_stomp_ends.append(ec)
+		if not _stomp_clips.is_empty() and _slam_p != null:
+			_slam_p.queue_free()   # the stomp clips replace the raw rev layer
+			_slam_p = null
+	for i in (0 if (_acc_p != null or not _lv.is_empty()) else 5):
 		var lp_path := PATH + "eng_s%d.wav" % i
 		if prefix != "" and not BMW_REV.has(prefix) and ResourceLoader.exists(PATH + "eng_%s_s%d.wav" % [prefix, i]):
 			lp_path = PATH + "eng_%s_s%d.wav" % [prefix, i]
@@ -167,7 +270,7 @@ func _loop(path: String, warn: bool = true) -> AudioStreamPlayer:
 		if warn:
 			push_warning("EngineSfx: missing " + path)
 		return null
-	var s := (load(path) as AudioStream).duplicate() as AudioStream
+	var s := (ResourceTrace.load_res(path) as AudioStream).duplicate() as AudioStream
 	if s is AudioStreamOggVorbis:
 		(s as AudioStreamOggVorbis).loop = true
 	elif s is AudioStreamWAV:
@@ -184,7 +287,7 @@ func _loop(path: String, warn: bool = true) -> AudioStreamPlayer:
 
 
 func _mk(path: String, vol: float) -> AudioStreamPlayer:
-	var s := load(path) as AudioStream
+	var s := ResourceTrace.load_res(path) as AudioStream
 	if s == null:
 		push_warning("EngineSfx: missing " + path)
 		return null
@@ -226,7 +329,7 @@ func _begin() -> void:
 		gearbox.reset()
 	rpm = 0.0
 	running = false
-	_start_p.volume_linear = 0.6 * gain
+	_start_p.volume_linear = 0.6 * gain * float(START_MULT.get(prefix, 1.0))
 	if not muted:
 		_start_p.play()
 
@@ -253,6 +356,17 @@ func update(delta: float, gas: float, speed: float) -> void:
 				_slam_p.stop()
 			for lp in _layers:
 				lp.stop()
+			for lp in _lv:
+				lp.stop()
+			if _bmw_hi_p != null:
+				_bmw_hi_p.stop()
+			for sc in _stomp_clips:
+				sc.stop()
+			for ec in _stomp_ends:
+				ec.stop()
+			_pedal_down = false
+			_stomp_fading.clear()
+			_stomp_hold = 0.0
 			_start_p.stop()
 			if _stomp_p != null:
 				_stomp_p.stop()
@@ -269,6 +383,10 @@ func update(delta: float, gas: float, speed: float) -> void:
 	var sv := 0.0
 	if running and not muted and not _stopping and _t > START_TIME and _stomp_p != null:
 		sv = smoothstep(0.1, 0.7, _gas_s) * (1.0 - smoothstep(3.0, 10.0, absf(speed)))   # soft fade-in with the pedal (was: full volume at 62 %)
+	if not _stomp_clips.is_empty():
+		_stomp_tick(delta, gas, absf(speed))
+		if _stomp_hold > 0.0:
+			sv = 1.0   # the revs step back while a stomp clip plays (it has its own engine body)
 	_stomp_v = lerpf(_stomp_v, sv, 1.0 - exp(-delta * (16.0 if sv > _stomp_v else 7.0)))
 	if _stomp_p != null:
 		if _stomp_v >= 0.01 and not _stomp_p.playing and not muted:
@@ -289,7 +407,7 @@ func update(delta: float, gas: float, speed: float) -> void:
 			gearbox.update(delta, spd, _gas_s)
 		var gear: int = gearbox.gear
 		var geared: float = spd / float(gearbox.gear_top[gear]) * 7000.0
-		var free_rev: float = IDLE_RPM + _gas_s * (2400.0 if _acc_p != null else 4200.0)   # rev0 loop: a standing rev stays low (no thin high whine)
+		var free_rev: float = IDLE_RPM + _gas_s * (2400.0 if _acc_p != null else (_rl_free_rev if _rl_free_rev > 0.0 else 4200.0))   # rev0 loop: a standing rev stays low (no thin high whine)
 		target = maxf(geared, free_rev) if (gear == 0 and spd < 9.0) else maxf(geared, IDLE_RPM)
 		target = clampf(target, IDLE_RPM, REDLINE - 120.0)
 		if gearbox.shift_t > 0.0:
@@ -298,13 +416,15 @@ func update(delta: float, gas: float, speed: float) -> void:
 		var prog: float = spd / float(gearbox.gear_top[gear])
 		var edge_t: float = smoothstep(EDGE_FROM, EDGE_TO, prog) * clampf(_gas_s * 1.5, 0.0, 1.0) if gearbox.shift_t <= 0.0 else 0.0
 		_edge = move_toward(_edge, edge_t, delta * (3.0 if edge_t > _edge else 9.0))
-	var k := (5.0 if _acc_p != null else 9.0) if (target > rpm and _t >= 0.6) else 5.0   # slower climb with the rev0 loop: no siren sweep
+	var k := (5.0 if (_acc_p != null or _rl_free_rev > 0.0) else 9.0) if (target > rpm and _t >= 0.6) else 5.0   # slower climb with the rev0 loop: no siren sweep
+	if _rl_lift_k > 0.0 and target < rpm and _t >= RUN_AT and not _stopping:
+		k = _rl_lift_k   # slow fall of the revs after the pedal is released
 	rpm = lerpf(rpm, target, 1.0 - exp(-delta * k))
 	if _t >= 0.6 and _t < RUN_AT:
 		rpm = maxf(rpm, 600.0)
 	var ramp := smoothstep(0.65, 1.35, _t) if not _stopping else 1.0
 	var limiter := 1.0
-	if rpm > 7000.0:
+	if rpm > 7000.0 and _rl_limiter:
 		limiter = 0.4 if int(_t * 22.0) % 2 == 0 else 1.0
 	var rn := clampf((rpm - IDLE_RPM) / (REDLINE - IDLE_RPM), 0.0, 1.0)
 	var load_g := 0.62 + 0.20 * _gas_s   # pressing the pedal makes it only slightly louder
@@ -312,10 +432,16 @@ func update(delta: float, gas: float, speed: float) -> void:
 	var duck := _shift_duck() * _rev_duck
 	load_g *= duck
 	# idle recording: full when standing, fades out as the revs climb
-	var idle_v := IDLE_VOL * (1.0 - (smoothstep(0.05, 0.30, rn) if _acc_p != null else smoothstep(0.03, 0.22, rn))) * ramp * _gain * duck
+	var idle_fade := smoothstep(0.05, 0.30, rn) if _acc_p != null else smoothstep(0.03, 0.22, rn)
+	var gk := smoothstep(0.05, 0.45, _gas_s)   # pedal factor: without gas a rev_set car stays on the idle sound
+	if _rl_hold:
+		gk = 1.0   # Challenger: after a release the rev layers keep playing (the revs fall slowly) instead of snapping to the idle sound
+	if not _lv.is_empty():
+		idle_fade *= gk
+	var idle_v := IDLE_VOL * (_rl_idle_boost if not _lv.is_empty() else 1.0) * float(IDLE_MULT.get(prefix, 1.0)) * (1.0 - idle_fade) * ramp * _gain * duck
 	if rpm < 100.0:
 		idle_v = 0.0
-	_apply(_idle_p, idle_v, 1.0 + rn * 0.3)
+	_apply(_idle_p, idle_v, 1.0 + rn * (IDLE_LV_PITCH if not _lv.is_empty() else 0.3))
 	# synthesised loops: cross-fade (log rpm) between the two neighbours, pitch = rpm / loop rpm
 	var w: Array[float] = [0.0, 0.0, 0.0, 0.0, 0.0]
 	var rr := maxf(rpm, 500.0) * (1.0 + EDGE_PITCH * _edge)   # end of the gear: pitch up + cross-fades to the brighter loop
@@ -336,6 +462,36 @@ func update(delta: float, gas: float, speed: float) -> void:
 		if rpm < 100.0:
 			v = 0.0
 		_apply(_layers[i], v, clampf(rr / float(LOOP_RPM[i]), 0.7, 1.55))
+	# recorded rpm levels (rev_set): equal-power cross-fade between the two neighbouring levels by log rpm, each pitched gently by rpm
+	if not _lv.is_empty():
+		var ln := _lv.size()
+		var lw: Array[float] = []
+		lw.resize(ln)
+		lw.fill(0.0)
+		if rr <= float(_rl_rpm[0]):
+			lw[0] = 1.0
+		elif rr >= float(_rl_rpm[ln - 1]):
+			lw[ln - 1] = 1.0
+		else:
+			for i in ln - 1:
+				if rr < float(_rl_rpm[i + 1]):
+					var lx := (log(rr) - log(float(_rl_rpm[i]))) / (log(float(_rl_rpm[i + 1])) - log(float(_rl_rpm[i])))
+					lw[i] = 1.0 - lx
+					lw[i + 1] = lx
+					break
+		for i in ln:
+			var lv := RL_VOL * _rl_vol * sqrt(lw[i]) * body * gk * ramp * _gain * limiter
+			if i < _rl_gain.size():
+				lv *= float(_rl_gain[i]) * (1.0 + _rl_hi_edge * smoothstep(0.5, 0.95, rn))   # high revs: louder layers, not quieter
+			if rpm < 100.0:
+				lv = 0.0
+			_apply(_lv[i], lv, clampf(pow(rr / (_rl_ref if _rl_ref > 0.0 else float(_rl_rpm[i])), _rl_pow), _rl_pmin, _rl_pmax))
+	# BMW high-rpm loop ON TOP of the Challenger's own high levels: same gates as the levels (pedal hold, ramp, limiter, gear-change dip), rises with the revs
+	if _bmw_hi_p != null:
+		var bv := _bmw_hi_vol * smoothstep(BMW_HI_FROM, BMW_HI_TO, rn) * body * gk * ramp * _gain * limiter
+		if rpm < 100.0:
+			bv = 0.0
+		_apply(_bmw_hi_p, bv, clampf(rr / float(LOOP_RPM[4]), 0.7, 1.55))
 	# the single rpm loop (eng_<prefix>_rev0.wav): comes in over the idle while the car speeds up, pitch follows the revs
 	if _acc_p != null:
 		var hw := smoothstep(HI_FROM, HI_TO, rn) if _hi_p != null else 0.0   # 0..1: how far the high-rpm recording has taken over
@@ -401,7 +557,7 @@ func update(delta: float, gas: float, speed: float) -> void:
 		if running and not _stopping:
 			boost_t = smoothstep(0.30, 0.95, _gas_s) * smoothstep(0.15, 0.60, rn)
 		_boost = move_toward(_boost, boost_t, delta * (1.5 if boost_t > _boost else 3.0))
-		_apply(_turbo_p, TURBO_VOL * _boost * ramp * _gain * duck, lerpf(0.55, 1.5, _boost * (0.4 + 0.6 * rn)))
+		_apply(_turbo_p, (0.0 if rev_set != "" else TURBO_VOL) * _boost * ramp * _gain * duck, lerpf(0.55, 1.5, _boost * (0.4 + 0.6 * rn)))
 		if _prev_gas > 0.6 and gas < 0.2 and _boost > 0.4 and _bov_cd <= 0.0 and not muted and not _stopping:
 			_bov_p.volume_linear = BOV_VOL * _boost * gain
 			_bov_p.pitch_scale = randf_range(0.92, 1.08)
@@ -411,6 +567,57 @@ func update(delta: float, gas: float, speed: float) -> void:
 		_prev_gas = gas
 	if _t > START_TIME and _start_p.playing:
 		_start_p.stop()
+
+
+## throttle stomps (rev_set), decided when the pedal is RELEASED: tap (< STOMP_TAP_MAX) = the whole stomp, held longer then released = only the END of a stomp,
+## still held = nothing (the rpm sound just continues). Clips come from a shuffled bag (never the same one twice in a row); an older clip fades out, never two at once.
+func _stomp_tick(delta: float, gas: float, spd: float) -> void:
+	_stomp_hold = maxf(_stomp_hold - delta, 0.0)
+	_stomp_cd = maxf(_stomp_cd - delta, 0.0)
+	for i in range(_stomp_fading.size() - 1, -1, -1):
+		var fp := _stomp_fading[i]
+		fp.volume_linear = maxf(fp.volume_linear - delta * 8.0 * M5_STOMP_VOL, 0.0)
+		if fp.volume_linear <= 0.01:
+			fp.stop()
+			_stomp_fading.remove_at(i)
+	if not _pedal_down:
+		if gas >= STOMP_PRESS:
+			_pedal_down = true
+			_pedal_t = 0.0
+		return
+	_pedal_t += delta
+	if gas >= STOMP_ARM:
+		return
+	_pedal_down = false   # released
+	if muted or _stopping or not running or _t <= START_TIME or spd > STOMP_MAX_SPEED or _stomp_cd > 0.0:
+		return
+	if _stomp_bag.is_empty():
+		for i in _stomp_clips.size():
+			_stomp_bag.append(i)
+		_stomp_bag.shuffle()
+		if _stomp_bag.size() > 1 and _stomp_bag[_stomp_bag.size() - 1] == _stomp_last:
+			var t0: int = _stomp_bag[0]
+			_stomp_bag[0] = _stomp_bag[_stomp_bag.size() - 1]
+			_stomp_bag[_stomp_bag.size() - 1] = t0
+	var k: int = _stomp_bag.pop_back()
+	_stomp_last = k
+	var tap := _pedal_t < STOMP_TAP_MAX
+	var cp := _stomp_clips[k]
+	var start_at := 0.0
+	if not tap:
+		if _stomp_ends.size() == _stomp_clips.size():
+			cp = _stomp_ends[k]
+		else:
+			start_at = cp.stream.get_length() * 0.5   # no _end file: play the second half of the whole clip
+	if _stomp_cur != null and _stomp_cur != cp and _stomp_cur.playing:
+		_stomp_fading.append(_stomp_cur)
+	_stomp_fading.erase(cp)
+	cp.volume_linear = M5_STOMP_VOL * gain * (1.0 - smoothstep(4.0, STOMP_MAX_SPEED, spd))
+	cp.pitch_scale = randf_range(0.97, 1.03)
+	cp.play(start_at)
+	_stomp_cur = cp
+	_stomp_cd = STOMP_COOLDOWN
+	_stomp_hold = minf((cp.stream.get_length() - start_at) * 0.7, 0.9)
 
 
 ## gear change: the sound drops quickly, stays low for a moment and then comes back smoothly (1.0 = no dip)

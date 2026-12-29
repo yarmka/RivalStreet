@@ -35,6 +35,17 @@ func teleport(xf: Transform3D) -> void:
 
 ## Map change: the pilot (if any) is put out at once and the engine stops, so nothing of this world travels to the next one.
 func force_release() -> void:
+	if _enter_t >= 0.0:   # تغيرت الخريطة أثناء حركة الركوب: نلغيها قبل ما تنتقل الهليكوبتر للمخزن
+		_enter_t = -1.0
+		var p := _enter_p
+		_enter_p = null
+		if p != null and is_instance_valid(p) and p.car_busy:
+			var t := _tc()
+			if t != null:
+				t.set_heli_getout(false)
+				t.set_car_mode(false, false)
+			p.car_end(p.global_position, p.visual_root.global_rotation.y)
+			p.visual_root.visible = true
 	if _pilot != null and is_instance_valid(_pilot):
 		_exit(_pilot, false)
 

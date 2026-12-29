@@ -89,6 +89,9 @@ func net_place(_sender: int, xf: Transform3D) -> void:
 
 
 func net_apply(sender: int, d: Array, av: CharacterPlayer) -> void:
+	# لاعبين ضغطوا "اركب" بنفس اللحظة: الأقل رقماً (الهوست = 1) يبقى سائق، والثاني ينزل
+	if d.size() >= 11 and (state != S.IDLE or _busy) and int(d[7]) != int(S.IDLE) and sender < multiplayer.get_unique_id():
+		force_release()
 	if d.size() < 11 or _local_control() or chassis == null or _blast_fly:
 		return
 	if not (d[1] is Transform3D) or not (d[1] as Transform3D).origin.is_finite() or (d[1] as Transform3D).basis.determinant() < 0.01:

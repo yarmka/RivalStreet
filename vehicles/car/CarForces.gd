@@ -1,4 +1,5 @@
 extends "res://vehicles/car/CarSteeringWheel.gd"
+const TreeFind = preload("res://world/TreeFind.gd")
 ## القوى على هيكل السيارة: تعليق + إطارات + هواء (يُستدعى من CarDriving كل خطوة فيزياء).
 ## كل الحسابات الفعلية في vehicles/physics/ (TyreModel / SuspensionModel / SteeringModel / Drivetrain / AeroModel / WheelProbe) وهنا فقط الربط بينها:
 ##   1. لكل عجلة: شعاع (WheelProbe) -> ضغط النابض x ونقطة التلامس والسطح.
@@ -47,7 +48,7 @@ func _weather_tick(delta: float) -> void:
 		return
 	_wx_t = 1.0
 	if _wx_node == null or not is_instance_valid(_wx_node):
-		_wx_node = get_tree().root.find_child("WeatherController", true, false)
+		_wx_node = TreeFind.find(get_tree(), "WeatherController")
 	if _wx_node != null and _wx_node.has_method("wetness"):
 		_wx_wet = float(_wx_node.call("wetness"))
 		_wx_snow = float(_wx_node.call("snow_cover")) if _wx_node.has_method("snow_cover") else 0.0
@@ -101,7 +102,7 @@ func _probe_wheels(xf: Transform3D, delta: float, filtered: bool) -> int:
 		_f_surfs[i] = ""
 		_f_nrm[i] = Vector3.UP
 		_f_xs[i] = 0.0
-		var pr: Dictionary = WheelProbe.probe(space, xf * _wheel_pts[i], up, fwd, WHEEL_R, p_spring_len, WHEEL_RAY_OFFS, RAY_MASK, ray_ex)
+		var pr: Dictionary = WheelProbe.probe(space, xf * (_wheel_pts[i] + _wheel_shift(i)), up, fwd, WHEEL_R, p_spring_len, WHEEL_RAY_OFFS, RAY_MASK, ray_ex)
 		if pr.is_empty():
 			_susp_dy[i] = (mount_y - p_spring_len) - WHEEL_R   # in the air the wheel hangs fully extended
 			_xs_f[i] = 0.0
@@ -287,9 +288,9 @@ func _apply_wheel_forces(delta: float, dforce: float, brake_n: float, gas: float
 	chassis.angular_damp = DAMP_GROUND if grounded >= 3 else DAMP_AIR
 	# --- state for the sound and the effects
 	_ws = maxf(_driven_ws(awd), 0.0)
-	for i in 4:   # a flat tyre / bare rim always leaves a mark behind it
-		if (_flat[i] > 0.3 or _shed[i]) and _f_oks[i] and aspd > 2.0:
-			_f_skid[i] = maxf(_f_skid[i], 0.85)
+	for i in 4:
+		if _flat[i] > 0.3 or _shed[i]:
+			_f_skid[i] = 0.0   # a burst / flat tyre does NOT drift: no black mark, no squeal, no smoke from it (the bare rim makes sparks + a metal scrape instead, CarWheels._update_rim_fx)
 		_f_slip[i] = _f_skid[i]   # real slip before the soft-ground zeroing below: soft ground uses it for dust / clods
 	var soft_n := 0
 	for i in 4:
@@ -297,7 +298,13 @@ func _apply_wheel_forces(delta: float, dforce: float, brake_n: float, gas: float
 			_f_skid[i] = 0.0
 			soft_n += 1
 	_soft = float(soft_n) / 4.0
-	var hard_k := 1.0 - clampf(_soft * 2.0, 0.0, 1.0)   # 2+ tyres on sand = no tyre effects at all
+	# section 8: on snow the car only SLIDES. No black marks, no squeal, no smoke (the tyres do not burn rubber on snow); the grip loss itself is in SurfaceGrip.
+	var snow_fx: float = smoothstep(0.08, 0.30, _wx_snow)
+	if snow_fx > 0.0:
+		for i in 4:
+			_f_skid[i] *= 1.0 - snow_fx
+			_f_slip[i] *= 1.0 - snow_fx
+	var hard_k := (1.0 - clampf(_soft * 2.0, 0.0, 1.0)) * (1.0 - snow_fx)   # 2+ tyres on sand = no tyre effects at all; snow: none either
 	_spin = clampf(spin_max, 0.0, 1.0) * hard_k
 	_slide = clampf((slide_sum / maxf(float(slide_n), 1.0)) / 5.0, 0.0, 1.0) * hard_k
 	_grounded = grounded

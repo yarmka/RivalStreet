@@ -29,6 +29,9 @@ const CRASH_REACH_MIN := 1.1     # m: how far from the impact a window still fee
 const CRASH_REACH_MAX := 3.6     # ... and a very hard one (the whole car shakes: far panes crack too)
 const CRASH_WEB := 520.0         # load on one pane that spreads the cracks over the whole pane
 const CRASH_SHATTER := 1400.0     # load on one pane that blows it out at once (a cracked pane needs half of it)
+const LAMP_WORDS := ["lamp", "headlight", "head_light", "taillight", "tail_light", "tail_lamp", "foglight", "fog_light", "light", "drl", "blinker", "indicator", "signal", "brake", "red_glass", "redglass", "glassred"]   # head / tail lamps never break: no cracks, no shards (their glass is left alone)
+const LAMP_END := 0.38          # a small pane further than this share of the car length from its middle is a lamp too (models whose lamp glass has no lamp name)
+const LAMP_MAX_SIZE := 0.9      # m: ... and only if it is smaller than this (a window is bigger)
 const TWIN_DIST := 0.12         # m: two panes whose centres are this close are the same window (inner layer / clear layer) and break together
 
 static var _cache: Dictionary = {}   # "mesh id:surface" -> Array of pane definitions (shared by every car of the same model)
@@ -254,9 +257,11 @@ func _prepare() -> void:
 	var found := _find_surfaces(model, false)
 	if found.is_empty():
 		found = _find_surfaces(model, true)   # no known glass material name: look for glass-like meshes by their node names
+	found = found.filter(func(f) -> bool: return not _lamp_surface(f["mi"] as MeshInstance3D, int(f["s"])))   # lamps are not windows
 	var by_mi := {}
 	for f in found:
 		by_mi[f["mi"]] = int(by_mi.get(f["mi"], 0)) + 1
+	var car_box := _model_box()
 	for f in found:
 		var mi := f["mi"] as MeshInstance3D
 		var s := int(f["s"])
@@ -272,6 +277,7 @@ func _prepare() -> void:
 			pmi.cast_shadow = mi.cast_shadow
 			pmi.visible = mi.visible
 			pmi.set_meta("glass_pane", true)
+			var lamp_pane := _lamp_pane(d, mi, car_box)
 			if int(by_mi[mi]) < mi.mesh.get_surface_count():
 				# the glass is only ONE surface of a bigger mesh (e.g. the Challenger's door = ONE MeshInstance3D with several surfaces): the pane becomes
 				# a CHILD of that mesh. As a sibling (before) it stayed in the air at the closed-door place when the door opened, swung or broke off.
@@ -280,6 +286,8 @@ func _prepare() -> void:
 			else:
 				mi.get_parent().add_child(pmi)
 				pmi.transform = mi.transform   # same parent + same transform: it rides with the door / the body tilt like the original glass
+			if lamp_pane:
+				continue   # drawn as before, but it is not a pane that can crack or shatter
 			_panes.append({"mi": pmi, "def": d, "stage": 0, "dmg": 0.0, "cracks": [], "twins": [], "primary": true})
 		_srcs.append({"mi": mi, "s": s, "prev": mi.get_surface_override_material(s), "node": int(by_mi[mi]) >= mi.mesh.get_surface_count(), "vis": mi.visible})
 	for r in _srcs:   # only now hide the originals (the panes above copied their visibility first)
@@ -303,6 +311,53 @@ func _prepare() -> void:
 			if bi.get_center().distance_to(bj.get_center()) < TWIN_DIST and absf(li - bj.size.length()) < 0.25 * li:
 				q["primary"] = false
 				(p["twins"] as Array).append(q)
+
+
+## true when this glass surface belongs to a head / tail lamp (by the node names up to the model root, or the material name)
+func _lamp_surface(mi: MeshInstance3D, s: int) -> bool:
+	var names: Array[String] = []
+	var n: Node = mi
+	while n != null and n != model:
+		names.append(String(n.name).to_lower())
+		n = n.get_parent()
+	var mat: Material = mi.mesh.surface_get_material(s) if mi.mesh != null else null
+	if mat != null:
+		names.append(String(mat.resource_name).to_lower())
+	for nm in names:
+		if nm.contains("sky"):
+			continue
+		for w in LAMP_WORDS:
+			if nm.contains(w):
+				return true
+	return false
+
+
+## the box of the whole car model in the host's space (to know where its ends are)
+func _model_box() -> AABB:
+	var box := AABB()
+	var first := true
+	var inv := host.global_transform.affine_inverse() if host != null else Transform3D.IDENTITY
+	for n in model.find_children("*", "MeshInstance3D", true, false):
+		var m := n as MeshInstance3D
+		if m == null or m.mesh == null:
+			continue
+		var b: AABB = inv * m.global_transform * m.get_aabb()
+		if first:
+			box = b
+			first = false
+		else:
+			box = box.merge(b)
+	return box
+
+
+## a small pane at the very front / rear of the car = a lamp lens (its mesh had no lamp name)
+func _lamp_pane(def: Dictionary, mi: MeshInstance3D, car_box: AABB) -> bool:
+	if car_box.size.z <= 0.5:
+		return false
+	var inv := host.global_transform.affine_inverse() if host != null else Transform3D.IDENTITY
+	var b: AABB = inv * mi.global_transform * (def["aabb"] as AABB)
+	var mid_z := car_box.position.z + car_box.size.z * 0.5
+	return absf(b.get_center().z - mid_z) > car_box.size.z * LAMP_END and b.size.length() < LAMP_MAX_SIZE * 1.5 and maxf(b.size.x, maxf(b.size.y, b.size.z)) < LAMP_MAX_SIZE
 
 
 func _pane_box(p: Dictionary) -> AABB:
@@ -488,10 +543,6 @@ func _place_crack(p: Dictionary, pos: Vector3, n: Vector3, strength: float, merg
 			if is_instance_valid(c) and (c as Node3D).global_position.distance_to(pos) < CRACK_MERGE:
 				return
 	var sz := size_override if size_override > 0.0 else lerpf(0.27, 0.55, strength) * randf_range(0.85, 1.2)
-	if size_override <= 0.0:
-		sz = _fit_size(p, pos, n, sz)   # a crack near the edge of the pane is smaller: it never sticks out into the air
-	var qm := QuadMesh.new()
-	qm.size = Vector2(sz, sz)
 	var mat := StandardMaterial3D.new()
 	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
@@ -500,14 +551,19 @@ func _place_crack(p: Dictionary, pos: Vector3, n: Vector3, strength: float, merg
 	mat.albedo_texture = _crack_texture(strength)
 	mat.albedo_color = Color(1.0, 1.0, 1.0, 1.0)   # the picture carries its own colours (dark core + thin light fringe), no white tint
 	mat.roughness = 0.2
-	qm.material = mat
 	var node := MeshInstance3D.new()
-	node.mesh = qm
 	node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	mi.add_child(node)
 	var up := Vector3.UP if absf(n.dot(Vector3.UP)) < 0.95 else Vector3.RIGHT
 	var basis := Basis.looking_at(-n, up) * Basis(Vector3(0, 0, 1), randf() * TAU)   # +Z of the quad = the glass normal, random roll
 	node.global_transform = Transform3D(basis, pos)
+	# the picture is CUT to the real glass triangles of this pane: no part of it can ever lie outside the window
+	var cm := _clipped_crack_mesh(p, node.global_transform, sz)
+	if cm == null:
+		node.queue_free()
+		return
+	cm.surface_set_material(0, mat)
+	node.mesh = cm
 	cracks.append(node)
 	while cracks.size() > MAX_CRACKS_PANE:
 		var old = cracks.pop_front()
@@ -515,7 +571,70 @@ func _place_crack(p: Dictionary, pos: Vector3, n: Vector3, strength: float, merg
 			(old as Node).queue_free()
 
 
-## the biggest crack size (<= want) whose four edge points still lie on the pane
+## The crack square (sz x sz, in the plane of `ct`) intersected with the pane's own triangles: a mesh that covers ONLY glass.
+## Sutherland-Hodgman against the four sides of the square, per triangle. UV = position in the square. Null = no glass there.
+func _clipped_crack_mesh(p: Dictionary, ct: Transform3D, sz: float) -> ArrayMesh:
+	var mi := p["mi"] as MeshInstance3D
+	var faces: PackedVector3Array = p["def"]["faces"]
+	var to_crack := ct.affine_inverse() * mi.global_transform   # pane-local -> crack-local
+	var h := sz * 0.5
+	var verts := PackedVector3Array()
+	var uvs := PackedVector2Array()
+	var nrm := PackedVector3Array()
+	for fi in range(0, faces.size() - 2, 3):
+		var poly: Array = [to_crack * faces[fi], to_crack * faces[fi + 1], to_crack * faces[fi + 2]]
+		var near := false
+		for v in poly:
+			if absf((v as Vector3).z) < 0.12:
+				near = true
+		if not near:
+			continue   # another layer / far side of the car
+		for side in 4:
+			if poly.is_empty():
+				break
+			var out: Array = []
+			for i in poly.size():
+				var a: Vector3 = poly[i]
+				var b: Vector3 = poly[(i + 1) % poly.size()]
+				var da: float = _edge_dist(a, side, h)
+				var db: float = _edge_dist(b, side, h)
+				if da >= 0.0:
+					out.append(a)
+				if (da >= 0.0) != (db >= 0.0):
+					out.append(a.lerp(b, da / (da - db)))
+			poly = out
+		if poly.size() < 3:
+			continue
+		for i in range(1, poly.size() - 1):
+			for v in [poly[0], poly[i], poly[i + 1]]:
+				var q: Vector3 = v
+				verts.append(Vector3(q.x, q.y, q.z + 0.004))   # hugs the glass, a hair in front of it
+				uvs.append(Vector2(q.x / sz + 0.5, 0.5 - q.y / sz))
+				nrm.append(Vector3(0, 0, 1))
+	if verts.is_empty():
+		return null
+	var ar: Array = []
+	ar.resize(Mesh.ARRAY_MAX)
+	ar[Mesh.ARRAY_VERTEX] = verts
+	ar[Mesh.ARRAY_NORMAL] = nrm
+	ar[Mesh.ARRAY_TEX_UV] = uvs
+	var am := ArrayMesh.new()
+	am.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, ar)
+	return am
+
+
+static func _edge_dist(v: Vector3, side: int, h: float) -> float:
+	match side:
+		0:
+			return v.x + h
+		1:
+			return h - v.x
+		2:
+			return v.y + h
+	return h - v.y
+
+
+## (old, unused now: the crack is cut to the glass) the biggest crack size (<= want) whose four edge points still lie on the pane
 func _fit_size(p: Dictionary, pos: Vector3, n: Vector3, want: float) -> float:
 	var mi := p["mi"] as MeshInstance3D
 	var tm := p["def"]["tm"] as TriangleMesh
@@ -799,7 +918,31 @@ const CRACK_VARIANTS := 5
 static var _crack_cache: Dictionary = {}   # strength bucket -> Array of ImageTexture
 
 
+const CRACK_BAKED := "res://baked/misc/glass_cracks.res"   # مخبوز بـ tools/BakeCracks.gd: كل الصور جاهزة (بدل رسمها بالكود كل تشغيل)
+static var _baked_loaded := false
+
+
+static func _load_baked_cracks() -> void:
+	_baked_loaded = true
+	if not ResourceLoader.exists(CRACK_BAKED):
+		return
+	var r: Resource = load(CRACK_BAKED)
+	if r == null or not (r.get("data") is Dictionary):
+		return
+	var d: Dictionary = r.get("data")
+	for b in 3:
+		var list: Array = []
+		for i in CRACK_VARIANTS:
+			var img := d.get("%d:%d" % [b, i]) as Image
+			if img != null:
+				list.append(ImageTexture.create_from_image(img))
+		if list.size() >= CRACK_VARIANTS:
+			_crack_cache[b] = list
+
+
 static func _crack_texture(strength: float) -> ImageTexture:
+	if not _baked_loaded:
+		_load_baked_cracks()
 	var bucket := clampi(roundi(strength * 2.0), 0, 2)
 	var list: Array = _crack_cache.get(bucket, [])
 	if list.size() >= CRACK_VARIANTS:
@@ -893,7 +1036,7 @@ static func _make_crack_texture(strength: float) -> ImageTexture:
 			if dd < 9.0:
 				var al := (1.0 - dd / 9.0) * 0.30 + (0.35 if dd < 2.4 else 0.0) * randf_range(0.6, 1.0)
 				_px(img, x, y, Color(0.9, 0.95, 1.0, clampf(al, 0.0, 0.8)))
-	return ImageTexture.create_from_image(img)
+	return SafeTex.from_image(img)
 
 
 static func _crack_walk(from: Vector2, ang: float, length: float) -> PackedVector2Array:

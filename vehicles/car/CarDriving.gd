@@ -4,8 +4,14 @@ extends "res://vehicles/car/CarRecovery.gd"
 ## الفيزياء الصافية (نماذج الإطار / التعليق / التوجيه / ناقل الحركة / الهواء) في vehicles/physics/.
 
 
+const CHALLENGER_SPIN_CAP := 2.5   # m/s: how much faster than the car the spinning wheels may count for the gearbox
+
+
 func _physics_process(delta: float) -> void:
 	if chassis == null:
+		return
+	# a body that is outside the physics world rejects every force (Jolt logs an error per wheel per tick)
+	if not PhysicsServer3D.body_get_space(chassis.get_rid()).is_valid():
 		return
 	_t_pre = chassis.global_transform   # pose after the previous step = before this one (the draw interpolation in _process uses it)
 	# the speed of the last two ticks: when this car hits a traffic car the solver kills its speed in that very step, the traffic car (TrafficCar._check_push)
@@ -146,7 +152,10 @@ func _tick_driven(delta: float) -> void:
 	var awd := _awd_on()
 	var ws := maxf(_driven_ws(awd), 0.0)
 	if eng_ready:
-		_gbx.update(delta, maxf(aspd, ws), _thr)
+		var gbx_spd: float = maxf(aspd, ws)
+		if car_id == "challenger":
+			gbx_spd = minf(gbx_spd, aspd + CHALLENGER_SPIN_CAP)   # Challenger (RWD, 800 hp): wheelspin must not push the gearbox up and down (up on the spin, down when the grip returns = a cut of the drive at every shift, the car walks and stops)
+		_gbx.update(delta, gbx_spd, _thr)
 	elif not _eng_started:
 		_gbx.reset()
 	var gear_top_v := _gbx.top_speed()
@@ -156,13 +165,18 @@ func _tick_driven(delta: float) -> void:
 	if gas > 0.0:
 		if spd < -1.0:
 			brake_n = p_brake
-		elif ws < gear_top_v * 1.04:
-			dforce = Drivetrain.engine_force(ws, gear_top_v, p_tq, p_tq_norm, p_power, p_launch, p_max_speed, dpf, _thr, _gbx.shifting())
+		elif ws < gear_top_v * (1.16 if car_id == "challenger" else 1.04):
+			dforce = Drivetrain.engine_force(ws, gear_top_v, p_tq, p_tq_norm, p_power, p_launch, p_max_speed, dpf, _thr, _gbx.shifting(), (_gbx.drive_factor(0.55, 0.22) if car_id == "challenger" else -1.0))
+			if car_id == "challenger":   # soft end instead of a hard cut at the top of the gear (a spinning wheel flipped the drive on / off every frame)
+				dforce *= clampf((gear_top_v * 1.16 - ws) / (gear_top_v * 0.12), 0.0, 1.0)
 	elif brk > 0.0:
 		if spd > 1.0:
 			brake_n = p_brake
 		elif eng_ready:
-			dforce = -p_reverse * clampf(1.0 - aspd / MAX_REVERSE, 0.0, 1.0)
+			dforce = -maxf(p_reverse, p_mass * 5.5) * clampf((MAX_REVERSE - aspd) / 3.0, 0.0, 1.0)   # full pull, fades only in the last 3 m/s
+	if _is_crash_wrecked():
+		dforce = 0.0
+		brake_n = maxf(brake_n, p_brake * 0.6)   # seized: it drags to a stop and stays
 	if awd:
 		dforce *= AWD_TORQUE
 	dforce *= maxf(WaterFx.speed_factor(self), 0.35)   # section 4: less engine power the deeper the car is in the water (it still crawls out)

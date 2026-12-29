@@ -1,11 +1,11 @@
 extends Node
+const TreeFind = preload("res://world/TreeFind.gd")
 ## Nature ambience of the city map: two short seamless OGG loops (assets/ambience/, about 90 KB in all).
 ##   birds.ogg     daytime only (dawn 5-7 fades in, dusk 18-20 fades out); quieter in rain / snow / strong wind
 ##   crickets.ogg  night only; none in rain / snow
 ## No city / traffic sound. Silent in the menu (no player yet), in the FPS team map and in the Mountain Forest (it has its own ForestAmbience).
 ## A missing file is skipped with a warning (nothing crashes).
 
-const FpsMode = preload("res://world/maps/FpsMode.gd")
 const DIR: String = "res://assets/ambience/"
 const BIRDS_DB: float = -14.0
 const CRICKETS_DB: float = -16.0
@@ -33,7 +33,7 @@ func _make_loop(node_name: String, file: String) -> AudioStreamPlayer:
 	if not ResourceLoader.exists(path):
 		push_warning("CityAmbience: missing " + path)
 		return null
-	var s := load(path) as AudioStreamOggVorbis
+	var s := ResourceTrace.load_res(path) as AudioStreamOggVorbis
 	if s == null:
 		push_warning("CityAmbience: cannot load " + path)
 		return null
@@ -63,16 +63,16 @@ func _process(delta: float) -> void:
 ## A place where this ambience belongs: a player in the world, not the FPS map, not the forest.
 func _rescan() -> void:
 	if _day == null or not is_instance_valid(_day):
-		_day = get_tree().root.find_child("DayNightCycle", true, false)
+		_day = TreeFind.find(get_tree(), "DayNightCycle")
 	if _wc == null or not is_instance_valid(_wc):
-		_wc = get_tree().root.find_child("WeatherController", true, false)
+		_wc = TreeFind.find(get_tree(), "WeatherController")
 	var has_player: bool = not get_tree().get_nodes_in_group("player").is_empty()
 	_forest_t -= 1.0
 	if _forest_t <= 0.0:
 		_forest_t = 5.0
-		_forest_c = get_tree().root.find_child("ForestAmbience", true, false) != null
+		_forest_c = TreeFind.find(get_tree(), "ForestAmbience", 20000) != null
 	var forest: bool = _forest_c
-	_active = has_player and not forest and not FpsMode.active
+	_active = has_player and not forest and not false
 
 
 func _update(dt: float) -> void:

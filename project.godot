@@ -16,7 +16,7 @@ run/main_scene="res://boot/Boot.tscn"
 boot_splash/bg_color=Color(0, 0, 0, 1)
 boot_splash/show_image=false
 boot_splash/fullsize=false
-config/features=PackedStringArray("4.7", "Mobile")
+config/features=PackedStringArray("4.8", "Mobile")
 config/icon="res://ui/icons/logo.png"
 
 [audio]
@@ -25,6 +25,8 @@ driver/enable_input=true
 
 [display]
 
+window/size/viewport_width=910
+window/size/viewport_height=512
 window/handheld/orientation=4
 window/energy_saving/keep_screen_on=true
 window/stretch/mode="canvas_items"
@@ -94,6 +96,7 @@ rendering/root_node_layout_direction=1
 [physics]
 
 3d/physics_engine="Jolt Physics"
+common/physics_ticks_per_second=45
 common/physics_interpolation=true
 common/max_physics_steps_per_frame=2
 jolt_physics_3d/simulation/velocity_steps=8
@@ -109,20 +112,31 @@ reflections/sky_reflections/ggx_samples=8
 reflections/sky_reflections/roughness_layers=4
 lights_and_shadows/positional_shadow/soft_shadow_filter_quality=1
 shading/overrides/force_lambert_over_burley.mobile=true
+shading/overrides/force_blinn_over_ggx.mobile=true
 
-rendering_device/driver.windows="d3d12"
 renderer/rendering_method="mobile"
-driver/threads/thread_model=2
+driver/threads/thread_model=1
 environment/defaults/default_clear_color=Color(0, 0, 0, 1)
 occlusion_culling/use_occlusion_culling=true
 textures/vram_compression/import_etc2_astc=true
 anti_aliasing/quality/msaa_3d=0
-scaling_3d/fsr_sharpness=0.9
 lights_and_shadows/directional_shadow/soft_shadow_filter_quality=1
 textures/default_filters/anisotropic_filtering_level=2
 
 [shader_globals]
 
+wind_dir={
+"type": "vec2",
+"value": Vector2(0.95, 0.3)
+}
+wind_power={
+"type": "float",
+"value": 0.15
+}
+wind_phase={
+"type": "float",
+"value": 0.0
+}
 sky_sun_dir={
 "type": "vec3",
 "value": Vector3(0, 1, 0)
@@ -130,6 +144,18 @@ sky_sun_dir={
 sky_moon_dir={
 "type": "vec3",
 "value": Vector3(0, -1, 0)
+}
+fx_sun_dir={
+"type": "vec3",
+"value": Vector3(0.3, 0.8, 0.5)
+}
+fx_sun_col={
+"type": "vec3",
+"value": Vector3(0.9, 0.85, 0.75)
+}
+fx_night={
+"type": "float",
+"value": 0.35
 }
 sky_cloud_time={
 "type": "float",

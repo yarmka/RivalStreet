@@ -8,3 +8,7 @@ func _say(msg: String) -> void:
 
 func _texture_audit() -> PackedStringArray:
 	return PackedStringArray()
+
+
+func is_testing() -> bool:
+	return false

@@ -13,6 +13,7 @@ const MASTER_ENABLED: bool = true
 ## You can also flip them at run time: player._mv_hub.set_enabled("foot_ik", false)
 const ENABLED: Dictionary = {
 	"foot_ik": true,             # section 1
+	"motor": true,               # section 7: muscle strength / fatigue (HumanMotorController.gd)
 	"locomotion_physics": true,  # section 2
 	"transitions": true,         # section 3
 	"balance": true,             # section 4
@@ -34,11 +35,18 @@ const IK_MAX_OFFSET: float = 0.35         # x leg: the most a foot is moved up o
 const IK_MIN_NORMAL_Y: float = 0.55       # ground steeper than this (a wall) is ignored
 const IK_PLANT_LO: float = 0.05           # x leg: an animated foot lower than this above its rest height counts as planted ...
 const IK_PLANT_HI: float = 0.22           # ... and higher than this as swinging (no correction); in between: blended
-const IK_OFFSET_SMOOTH: float = 14.0      # 1/s: how fast the correction follows the ground (higher = sharper steps)
+const IK_OFFSET_SMOOTH: float = 20.0      # 1/s: spring that moves a foot to a new height (eases in and out; higher = sharper)
+const IK_STEP_JUMP: float = 0.04           # m in one frame: the body popped up / down a tread; the feet stay and then glide
 const IK_PELVIS_ENABLED: bool = true      # the hips go down when a foot has to reach lower ground
 const IK_PELVIS_SMOOTH: float = 10.0      # 1/s
-const IK_FOOT_ALIGN: float = 0.8          # 0..1 how much the foot tilts to the ground slope
-const IK_MAX_TILT_DEG: float = 30.0
+const IK_FOOT_ALIGN: float = 1.0          # 0..1 how much the foot tilts to the ground slope
+const IK_MAX_TILT_DEG: float = 40.0
+## Heel / toe contact (the whole sole rests on the ground, not only the point under the ankle). Metres.
+const IK_HEEL_BACK: float = 0.06           # heel behind the ankle
+const IK_TOE_TIP: float = 0.05             # sole ends this far in front of the toe bone
+const IK_EDGE_DROP: float = 0.14           # heel and toe differ by more than this = a ledge / stair edge: keep the sole flat on the higher end
+const IK_LOCK_MAX_YAW_DEG: float = 35.0    # a planted foot keeps its direction up to this while the body turns
+const IK_PUPPET_MAX_DIST: float = 18.0     # remote players: foot IK only this close to the camera
 const IK_TILT_SMOOTH: float = 12.0        # 1/s
 const IK_WEIGHT_IN: float = 6.0           # 1/s: fade in after landing / when the state allows IK
 const IK_WEIGHT_OUT: float = 12.0         # 1/s: fade out (jump, roll, ragdoll, vehicle ...)
@@ -53,7 +61,7 @@ const IK_LOCK_OFF: float = 0.45           # ... and below which it is released (
 const SLOPE_DEADZONE: float = 0.06
 const SLOPE_FULL: float = 0.70            # rise/run where the slope effect is at its maximum (0.70 is about 35 degrees)
 const SLOPE_SMOOTH: float = 8.0           # 1/s: how fast the slope value follows the ground (higher = quicker, noisier)
-const UPHILL_SLOW: float = 0.35           # speed lost at the full uphill slope (0.35 = 35 % slower). The legs follow, because
+const UPHILL_SLOW: float = 0.05           # speed lost at the full uphill slope (0.10 = 10 % slower; was 0.35 and stalled the climb). The legs follow, because
                                           # Player._anim_gait already reads the REAL speed, so the feet do not slide.
 const DOWNHILL_BOOST: float = 0.10        # speed gained at the full downhill slope (kept small: no running away downhill)
 const SLOPE_MIN_SPEED: float = 0.3        # m/s: slower than this the slope value fades to 0 (standing still never leans)
@@ -66,7 +74,7 @@ const LEAN_PUSH_MAX: float = 0.09         # ... of this size (leans forward)
 const LEAN_BRAKE_REF: float = 24.0        # m/s^2 of braking that gives the full back lean ...
 const LEAN_BRAKE_MAX: float = 0.16        # ... of this size (leans back)
 const LEAN_SPEED: float = 0.06            # constant forward lean at full sprint speed (not in strafe / crouch)
-const LEAN_SLOPE_GAIN: float = 0.45       # lean per radian of slope: uphill leans forward ...
+const LEAN_SLOPE_GAIN: float = 0.6        # lean per radian of slope: uphill leans forward ...
 const LEAN_SLOPE_DOWN_GAIN: float = 0.25  # ... downhill leans back, a little less
 const LEAN_SLOPE_MAX: float = 0.16
 const ROLL_SIDE_REF: float = 20.0         # m/s^2 of sideways acceleration (a curving path) that gives the full side lean ...
@@ -74,14 +82,6 @@ const ROLL_SIDE_MAX: float = 0.12         # ... of this size (leans into the cur
 const LEAN_FORWARD_LIMIT: float = 0.20    # final clamp, so no combination of effects can fold the body
 const LEAN_BACK_LIMIT: float = 0.20
 # ------------------------------------------------------------------ section 3: transitions (MoveTransitions.gd)
-## Stop after a run: plays run_stop / run_stop_rifle / run_stop_rifle_aim (only if the clip file is in assets/animations; otherwise the old stop is used).
-const STOP_ENABLED: bool = true
-const STOP_MIN_GAIT: float = 1.7          # gait (2 = run, 3 = sprint) the player must have had on the last input tick
-const STOP_MIN_SPEED: float = 2.4         # m/s of real speed needed when the stick is released
-const STOP_TIME_MIN: float = 0.30         # seconds of the stop from a run ...
-const STOP_TIME_MAX: float = 0.60         # ... and from a full sprint (in between: by speed)
-const STOP_CURVE: float = 1.5             # speed(t) = v0 * (1 - t)^STOP_CURVE: > 1 = hard brake first, soft tail
-const STOP_COOLDOWN: float = 0.35
 ## Sharp reversal at speed: the body plants (slows right down), swings round, then accelerates out.
 const PLANT_ENABLED: bool = true
 const PLANT_MIN_SPEED: float = 2.2
@@ -90,8 +90,6 @@ const PLANT_TIME: float = 0.30
 const PLANT_MIN_FACTOR: float = 0.35      # lowest share of the speed kept during the plant
 const PLANT_COOLDOWN: float = 0.6
 ## Crossfade times (seconds) of the animation state machine. 0 or less = keep the value Player._xfade_for gave.
-const XFADE_STOP_IN: float = 0.10         # into a stop clip
-const XFADE_STOP_OUT: float = 0.30        # out of a stop clip
 const XFADE_FAST_SPEED: float = 2.5       # above this speed the crossfade INTO locomotion is shortened ...
 const XFADE_FAST_SCALE: float = 0.65      # ... to this share (a sprint start does not float)
 # ------------------------------------------------------------------ section 4: body reaction + balance (BodyReaction.gd, BalanceSystem.gd)
@@ -152,6 +150,10 @@ const TURN_FREQ_RUN: float = 7.5
 const TURN_FREQ_SPRINT: float = 6.0
 const TURN_DAMPING: float = 0.62          # < 1 = the chest overshoots a little and settles (1 = no overshoot)
 const TURN_PELVIS_SHARE: float = 0.22     # the pelvis follows this share of the (lagged) chest angle; legs keep the animation
+const TURN_HEAD_SPEED: float = 18.0       # 1/s: the head reaches the new direction before the chest
+const TURN_HEAD_SHARE: float = 0.45       # share of the head-over-chest lead that is applied
+const TURN_HEAD_MAX_DEG: float = 30.0
+const TURN_PUPPET_LEAD_SECS: float = 0.22  # remote body: heading error guessed from its turn rate x this
 const TURN_PELVIS_LAG: float = 7.0        # 1/s: pelvis catches up with the chest at this rate
 const TURN_SHOULDER_LAG: float = 14.0     # 1/s
 const TURN_SHOULDER_TRAIL: float = 0.5    # how much the shoulders trail behind the chest while it swings
@@ -241,3 +243,109 @@ const IDLE_TURN_ARMED_SCALE_MIN: float = 0.75
 const IDLE_TURN_ARMED_SCALE_MAX: float = 1.30
 const IDLE_TURN_ARMED_SPEED_SMALL: float = 3.6
 const IDLE_TURN_ARMED_SPEED_BIG: float = 3.0
+
+
+# ------------------------------------------------------------------ section 7: motor control (HumanMotorController.gd)
+const MOTOR_INJURY_LOSS: float = 0.5        # strength lost at 0 health
+const MOTOR_FATIGUE_LOSS: float = 0.35      # strength lost when exhausted
+const MOTOR_LIMP_INJURY: float = 0.25       # extra injury while a leg wound makes him limp
+const MOTOR_MIN_STRENGTH: float = 0.2
+const MOTOR_EFFORT_SPEED: float = 1.15      # x run speed: faster than this tires him
+const MOTOR_TIRE_SECS: float = 35.0         # sprinting from rested to exhausted
+const MOTOR_REST_SECS: float = 20.0         # standing still from exhausted to rested
+const MOTOR_MOVING_REST: float = 0.4        # recovery rate while walking / jogging
+const MOTOR_FATIGUE_PER_FALL: float = 0.12
+const MOTOR_WEAK_SENSITIVITY: float = 1.4   # balance: pushes count this much more with no strength
+const MOTOR_WEAK_RECOVERY: float = 0.55     # balance: the meter settles this fast with no strength
+const MOTOR_WEAK_DOWN_TIME: float = 1.6     # x time on the ground
+const MOTOR_WEAK_GETUP: float = 0.65        # x get-up clip speed
+const MOTOR_SOFT_FALL_SPEED: float = 4.0  # m/s: slower falls (from standing) start with looser muscles
+const MOTOR_SOFT_FALL_TONE: float = 0.5    # x muscle tone at zero speed
+const MOTOR_PASSIVE_SPEED: float = 11.0     # m/s launch: the muscles cannot resist at all
+const MOTOR_PASSIVE_STRENGTH: float = 0.3
+
+
+# ------------------------------------------------------------------ section 8: body protection (RagdollBrace.gd)
+const BRACE_ENABLED: bool = true
+const BRACE_STIFFNESS: float = 90.0        # muscle pull, rad/s^2 per rad
+const BRACE_DAMPING: float = 15.0           # 1/s
+const BRACE_MAX_ALPHA: float = 160.0        # rad/s^2
+const BRACE_PREDICT_TICKS: int = 3          # predict every 3rd physics tick (15 Hz at 45 Hz)
+const BRACE_LOOK_SECS: float = 0.6          # how far ahead the impact is searched
+const BRACE_MIN_SPEED: float = 0.8          # m/s: slower head / chest = nothing to protect against
+const BRACE_GUARD_SECS: float = 0.14        # less time than this: cover the head instead of reaching
+const BRACE_WALL_GUARD_SECS: float = 0.3      # a wall closer in time than this: cover the head
+const BRACE_RELEASE_SECS: float = 0.35      # after the chest has stopped the muscles let go
+const BRACE_FEET_FALL_SPEED: float = 2.0    # m/s falling before the feet are prepared
+const BRACE_FEET_UPRIGHT: float = 0.6       # torso up-vector y above this = still upright
+const BRACE_FEET_LEAD: float = 0.06         # s: feet a little ahead of the centre of mass along the travel
+
+# ---------------------------------------------------------------------------
+# 9) Ragdoll tumbling on ground, slopes and stairs (RagdollRoll)
+# ---------------------------------------------------------------------------
+const ROLL_CONTROL_ENABLED: bool = true
+const ROLL_SPIN_SOFT: float = 9.0          # rad/s: a bone faster than this is eased back
+const ROLL_SPIN_PULL: float = 0.5          # share of the excess removed per physics tick
+const ROLL_FALL_SPEED: float = 1.0          # m/s downward: from then on a bounce is limited
+const ROLL_BOUNCE_MAX: float = 0.25        # m/s upward of the whole body
+const ROLL_REST_SPEED: float = 0.9         # m/s of the centre of mass
+const ROLL_REST_DELAY: float = 0.25        # s below that speed before the damping rises
+const ROLL_REST_LIN_DAMP: float = 0.8
+const ROLL_REST_ANG_DAMP: float = 4.0
+
+# ---------------------------------------------------------------------------
+# 10) Physical get-up (PhysicalGetUp)
+# ---------------------------------------------------------------------------
+const GETUP_PHYSICAL: bool = true
+const GETUP_PHYS_BLEND: float = 0.6        # s: from the lying pose into the clip
+const GETUP_PHYS_KP: float = 12.0          # 1/s: how hard a bone is pulled to its target
+const GETUP_PHYS_ACCEL: float = 45.0       # m/s^2: strength limit (less = gives way more to hits and obstacles)
+const GETUP_PHYS_ALPHA: float = 130.0      # rad/s^2
+const GETUP_PHYS_FAIL: float = 0.5         # m: further than this from the target = he lost it
+const GETUP_PHYS_FAIL_SECS: float = 0.3
+const GETUP_PHYS_TRIES: int = 2            # then the plain animated get-up is used so he is never stuck
+
+# ---------------------------------------------------------------------------
+# 11. Section 6: corrective steps (StumbleStepModifier) and hit force from speed. Lengths are x leg length.
+# ---------------------------------------------------------------------------
+const STEP_ENABLED: bool = true
+const STEP_TIME_MIN: float = 0.70        # seconds of stumbling at the lowest severity
+const STEP_TIME_EXTRA: float = 0.60      # added at full severity
+const STEP_BLEND_OUT: float = 0.25       # seconds to return to the animation
+const STEP_SECS: float = 0.17            # one step
+const STEP_HEIGHT: float = 0.13
+const STEP_TRIGGER: float = 0.22         # a foot this far from its animated place steps
+const STEP_FIRST: float = 0.40           # length of the first step at full severity
+const STEP_LEAD: float = 0.14            # seconds of body velocity the step aims ahead
+const STEP_CROUCH: float = 0.08
+const STEP_MIN_GAP: float = 0.22         # smallest side distance between the two feet (no crossing)
+const STEP_MAX_REACH: float = 0.62       # a foot is never further than this from under the hips
+const STEP_SECS_FAST: float = 0.11       # one step at STEP_FAST_SPEED
+const STEP_FAST_SPEED: float = 5.0       # m/s
+const STEP_RAY_UP: float = 0.5           # m: ground search above / below the body's floor (stairs, slopes)
+const STEP_ARM_BLEND: float = 0.6        # how far the arms go toward the balancing pose
+const STEP_ARM_RATE: float = 9.0         # rad/s of the arm swing
+const STEP_MAX_DY: float = 0.9           # m: the body left this height (jump / fall): stop stepping
+const BUCKLE_TIME: float = 0.38
+const BUCKLE_DEPTH: float = 0.16
+const REACT_SPEED_FORCE: bool = true     # a hit on a running body reacts harder (BalanceSystem.motion_factor)
+
+# ---------------------------------------------------------------------------
+# 12. Section 8: leaning on walls / pillars / doors (EnvContact, ContactModifier, PhysicalGetUp). Metres and seconds.
+# ---------------------------------------------------------------------------
+const CONTACT_SCAN_S: float = 0.1          # rays: at most 6 per scan, owner only
+const CONTACT_RESEND_S: float = 1.0        # repeat of the current state (late joiners)
+const CONTACT_MAX_SPEED: float = 2.2       # m/s: faster than this, no hand on the wall
+const CONTACT_STUMBLE_SPEED: float = 5.0   # a stumbling body still catches itself
+const CONTACT_HAND_DROP: float = 0.08      # hand height below the shoulder
+const CONTACT_FRONT_DIST: float = 0.5      # wall ahead this close: hands up even without pushing
+const CONTACT_HAND_PAD: float = 0.045      # wrist distance from the surface
+const CONTACT_SHOULDER_PAD: float = 0.09
+const CONTACT_LEAN_GAP: float = 0.34       # shoulder-to-wall distance for a shoulder lean
+const CONTACT_LEAN_DELAY: float = 1.5      # s standing still before leaning
+const CONTACT_LEAN_MAX: float = 0.3        # rad
+const CONTACT_BLEND_RATE: float = 4.0      # 1/s hand in / out
+const CONTACT_MOVE_RATE: float = 14.0      # 1/s hand to a new spot
+const CONTACT_LEAN_RATE: float = 1.8       # 1/s shoulder in / out
+const GETUP_WALL_SUPPORT: bool = true
+const GETUP_WALL_REACH: float = 0.7        # m from the shoulder

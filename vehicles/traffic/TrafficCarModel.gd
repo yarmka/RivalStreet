@@ -34,7 +34,7 @@ static func create(id: String) -> TrafficCarModel:
 		push_warning("TrafficCarModel: unknown car id '%s'" % id)
 		return null
 	inf = _scaled_info(inf, scale_of(id))
-	var scene := load(inf["model"]) as PackedScene
+	var scene := ResourceTrace.load_res(inf["model"]) as PackedScene
 	if scene == null:
 		push_warning("TrafficCarModel: cannot load " + String(inf["model"]))
 		return null

@@ -6,6 +6,8 @@ extends RefCounted
 ## the body materials use the vertex colour as albedo. The copy is cached and shared by every cop (no cost per cop).
 ## If anything is missing (no skeleton / no mesh) the cop simply keeps the normal Y Bot look: nothing breaks.
 
+const MeshBank = preload("res://boot/MeshBank.gd")   # خبز نتائج _coloured و _low
+
 const BLUE := Color(0.10, 0.23, 0.58)
 const BLACK := Color(0.035, 0.035, 0.045)
 const SKIN := Color(0.80, 0.62, 0.50)
@@ -13,6 +15,8 @@ const TEXT_BONES: Array[String] = ["Spine", "Spine1"]   # the belly text sits on
 const TEXT_SIZE_PX: float = 0.0012                       # Label3D pixel_size (metres per pixel): ~28 cm wide text
 
 static var _cache: Dictionary = {}   # source mesh instance id -> coloured ArrayMesh
+static var _low_cache: Dictionary = {}   # source mesh instance id -> low-poly ArrayMesh (shared by every cop)
+const LOW_RATIO: float = 0.35            # a cop body keeps ~35 % of the player's triangles (enough for a cop, not a hero model)
 
 
 static func apply_patrol(body: Node) -> void:
@@ -69,7 +73,17 @@ static func _coloured(mi: MeshInstance3D, skel: Skeleton3D) -> ArrayMesh:
 	var key: int = src.get_instance_id()
 	if _cache.has(key):
 		return _cache[key]
+	var bkey: String = MeshBank.hash_of(MeshBank.mesh_sig(src) + "|col|" + (str(mi.skin.get_bind_count()) if mi.skin != null else "0"))
+	var hit: Variant = MeshBank.fetch("police_col", bkey)
+	if hit != null:
+		var hd: Dictionary = hit
+		var cm: ArrayMesh = _from_bank(src, hd["surfs"])
+		_cache[key] = cm
+		return cm
 	var out := ArrayMesh.new()
+	var b_arrs: Array = []
+	var b_prims: Array = []
+	var b_flags: Array = []
 	for s in src.get_surface_count():
 		var arr: Array = src.surface_get_arrays(s)
 		var verts: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
@@ -100,6 +114,10 @@ static func _coloured(mi: MeshInstance3D, skel: Skeleton3D) -> ArrayMesh:
 		var flags: int = Mesh.ARRAY_FLAG_USE_8_BONE_WEIGHTS if per == 8 else 0
 		out.add_surface_from_arrays(MeshSafe.prim(src, s), arr, [], {}, flags)
 		out.surface_set_material(s, src.surface_get_material(s))
+		b_arrs.append(arr)
+		b_prims.append(MeshSafe.prim(src, s))
+		b_flags.append(flags)
+	MeshBank.put("police_col", bkey, {"surfs": _pack(b_arrs, b_prims, b_flags)})
 	_cache[key] = out
 	return out
 
@@ -140,6 +158,7 @@ static func _label() -> Label3D:
 	l.double_sided = false
 	l.shaded = false
 	l.no_depth_test = false
+	l.visibility_range_end = 25.0   # unreadable further away: saves two draw calls per officer
 	return l
 
 
@@ -155,3 +174,104 @@ static func _place_text(body: Node, ba: BoneAttachment3D, front: Label3D, back: 
 	var c: Vector3 = ba.global_position
 	front.global_transform = Transform3D(Basis.looking_at(-fwd, Vector3.UP), c + fwd * 0.13)
 	back.global_transform = Transform3D(Basis.looking_at(fwd, Vector3.UP), c - fwd * 0.13)
+
+
+## Low-poly cop body: every skinned mesh of the body is swapped (once per game, cached) for a simplified copy with ~LOW_RATIO of
+## the triangles (meshoptimizer through ImporterMesh.generate_lods; bones / weights / colours / UVs are kept, so the animation,
+## ragdoll and hit boxes are untouched). Call it AFTER the skin / outfit is set. If simplifying fails the mesh simply stays as it is.
+static func make_low(body: Node) -> void:
+	for node in body.find_children("*", "MeshInstance3D", true, false):
+		var mi := node as MeshInstance3D
+		if mi == null or not (mi.mesh is ArrayMesh) or mi.mesh.get_surface_count() == 0:
+			continue
+		if ((mi.mesh as ArrayMesh).surface_get_format(0) & Mesh.ARRAY_FORMAT_BONES) == 0:
+			continue   # only the skinned body (not the pistol / text)   (من الفورمات: بدون قراءة الميش من الـ GPU)
+		var low: ArrayMesh = _low(mi.mesh as ArrayMesh)
+		if low == null:
+			continue
+		var mats: Array = []
+		for s in mi.mesh.get_surface_count():
+			mats.append(mi.get_surface_override_material(s))
+		mi.mesh = low
+		for s in mini(mats.size(), low.get_surface_count()):
+			if mats[s] != null:
+				mi.set_surface_override_material(s, mats[s])
+		mi.lod_bias = 0.5   # from a distance the engine may go even lower
+
+
+static func _low(src: ArrayMesh) -> ArrayMesh:
+	var key: int = src.get_instance_id()
+	if _low_cache.has(key):
+		return _low_cache[key]
+	var bkey: String = MeshBank.hash_of(MeshBank.mesh_sig(src) + "|low|" + str(MeshBank._q(LOW_RATIO)))
+	var hit: Variant = MeshBank.fetch("police_low", bkey)
+	if hit != null:
+		var hd: Dictionary = hit
+		var res: ArrayMesh = null
+		if not bool(hd.get("none", false)):
+			res = _from_bank(src, hd["surfs"])
+		_low_cache[key] = res
+		return res
+	var im := ImporterMesh.new()
+	var flags: Array = []
+	for s in src.get_surface_count():
+		var arr: Array = src.surface_get_arrays(s)
+		if arr[Mesh.ARRAY_INDEX] == null or arr[Mesh.ARRAY_VERTEX] == null:
+			MeshBank.put("police_low", bkey, {"none": true})
+			_low_cache[key] = null
+			return null
+		var per: int = (arr[Mesh.ARRAY_BONES] as PackedInt32Array).size() / maxi((arr[Mesh.ARRAY_VERTEX] as PackedVector3Array).size(), 1) if arr[Mesh.ARRAY_BONES] != null else 0
+		var f: int = Mesh.ARRAY_FLAG_USE_8_BONE_WEIGHTS if per == 8 else 0
+		flags.append(f)
+		im.add_surface(MeshSafe.prim(src, s), arr, [], {}, src.surface_get_material(s), "", f)
+	im.generate_lods(25.0, 60.0, [])
+	var out := ArrayMesh.new()
+	var reduced := false
+	var b_arrs: Array = []
+	var b_prims: Array = []
+	var b_flags: Array = []
+	for s in im.get_surface_count():
+		var arr: Array = im.get_surface_arrays(s)
+		var full: int = (arr[Mesh.ARRAY_INDEX] as PackedInt32Array).size()
+		var best: PackedInt32Array = arr[Mesh.ARRAY_INDEX]
+		for l in im.get_surface_lod_count(s):   # the LOD closest to LOW_RATIO (LODs go from fine to coarse)
+			var idx: PackedInt32Array = im.get_surface_lod_indices(s, l)
+			if idx.size() >= 3 and float(idx.size()) >= float(full) * LOW_RATIO * 0.6:
+				best = idx
+				if float(idx.size()) <= float(full) * LOW_RATIO:
+					break
+		if best.size() < full:
+			reduced = true
+		arr[Mesh.ARRAY_INDEX] = best
+		out.add_surface_from_arrays(MeshSafe.prim(src, s), arr, [], {}, int(flags[s]))
+		out.surface_set_material(s, src.surface_get_material(s))
+		b_arrs.append(arr)
+		b_prims.append(MeshSafe.prim(src, s))
+		b_flags.append(int(flags[s]))
+	if not reduced:
+		out = null
+		MeshBank.put("police_low", bkey, {"none": true})
+	else:
+		MeshBank.put("police_low", bkey, {"surfs": _pack(b_arrs, b_prims, b_flags)})
+	_low_cache[key] = out
+	return out
+
+
+# ───────────── الخبز (MeshBank) ─────────────
+
+## يحفظ مصفوفات كل سطح (surface) كما هي: [{a, p, f}]
+static func _pack(arrs: Array, prims: Array, flags: Array) -> Array:
+	var out: Array = []
+	for i in arrs.size():
+		out.append({"a": arrs[i], "p": int(prims[i]), "f": int(flags[i])})
+	return out
+
+
+## يبني ArrayMesh من القائمة المخبوزة، والمواد من الميش الأصلي.
+static func _from_bank(src: ArrayMesh, surfs: Array) -> ArrayMesh:
+	var out := ArrayMesh.new()
+	for i in surfs.size():
+		var e: Dictionary = surfs[i]
+		out.add_surface_from_arrays(int(e["p"]), e["a"], [], {}, int(e["f"]))
+		out.surface_set_material(i, src.surface_get_material(i))
+	return out

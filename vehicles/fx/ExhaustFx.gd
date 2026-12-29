@@ -8,6 +8,7 @@ class_name ExhaustFx
 ## Triggers: lifting off the gas at revs -> a pop + a crackle of smaller pops;  on the rev limiter -> pops;  gear shift -> pop.  Each trigger only fires with POP_CHANCE (45%).
 ## The muffler only starts to glow red from the POPS_TO_GLOW-th (5th) pop.
 
+const FireFx = preload("res://weapons/FireFx.gd")
 const SND_PATH := "res://audio/car/exh_pop%d.wav"
 const SND_COUNT := 4          # exh_pop0/1 = big bangs, exh_pop2/3 = small crackles
 const LIFT_MIN_RPM := 1300.0   # low on purpose: a quick tap (gas, lift, gas) must spark every single time
@@ -22,7 +23,8 @@ const MAX_SPARKS := 26
 const FLAME_SCALE := 0.4
 ## The flame is one tongue (a thin cone that shoots out, bulges, then breaks up into a ragged tip) drawn by this shader; uniforms are set per pop.
 const FLAME_SHADER := """shader_type spatial;
-render_mode unshaded, blend_add, cull_disabled, depth_draw_never;
+render_mode unshaded, blend_premul_alpha, cull_disabled, depth_draw_never, fog_disabled, shadows_disabled;
+global uniform float fx_night;
 
 uniform vec4 col_core : source_color = vec4(0.8, 0.92, 1.0, 1.0);
 uniform vec4 col_mid : source_color = vec4(0.25, 0.5, 1.0, 1.0);
@@ -65,8 +67,12 @@ void vertex() {
 	float grow = 1.0 - pow(1.0 - reach, 3.0);
 	float len = flame_len * grow + 0.001;
 	float n = vnz(vec2(dir.x * 2.0 + flame_seed + t * 5.0 - age * 16.0, dir.y * 2.0 + flame_seed * 1.7 + t * 3.0));
-	float r = prof(t) * (1.0 - 0.3 * age) * (0.8 + 0.6 * n * smoothstep(0.05, 0.5, t));
-	vec2 sway = vec2(sin(t * 8.0 + flame_seed + age * 28.0), cos(t * 6.0 + flame_seed * 1.3 + age * 22.0)) * 0.22 * flame_width * t * t;
+	float m = vnz(vec2(t * 3.5 - age * 11.0 + flame_seed * 2.3, dir.x * 1.3 - dir.y * 0.9 + flame_seed));
+	float k = smoothstep(0.04, 0.45, t);
+	float r = prof(t) * (1.0 - 0.3 * age) * mix(1.0, 0.25 + 1.1 * n + 1.0 * m, k);   // lumps and necks, different every pop
+	vec2 sway = vec2(sin(t * 8.0 + flame_seed + age * 28.0), cos(t * 6.0 + flame_seed * 1.3 + age * 22.0)) * 0.3 * flame_width * t * t;
+	sway += (vec2(vnz(vec2(t * 2.8 - age * 9.0, flame_seed)), vnz(vec2(flame_seed * 1.9, t * 2.8 - age * 9.0))) - 0.5) * 2.6 * flame_width * t;   // the whole tongue bends
+	len *= 0.75 + 0.5 * vnz(vec2(dir.x * 1.7 + flame_seed, dir.y * 1.7 + age * 7.0));   // ragged end
 	float e = 0.02;
 	float slope = (prof(t + e) - prof(t - e)) / (2.0 * e) * flame_width / len;
 	NORMAL = normalize(vec3(dir.x, -slope, dir.y));
@@ -86,8 +92,14 @@ void fragment() {
 	float heat = clamp(body * 1.1 - t * 0.9 + (n2 - 0.5) * 0.25, 0.0, 1.0);
 	vec3 c = mix(col_tip.rgb, col_mid.rgb, smoothstep(0.0, 0.5, heat));
 	c = mix(c, col_core.rgb, smoothstep(0.55, 1.0, heat));
+	// the gas tears into pockets; at night the very root burns blue (too faint to see by day)
+	float tear = vnz(vec2(v_dir.x * 5.0 + t * 7.0 - age * 22.0, v_dir.y * 5.0 + flame_seed));
+	shape *= mix(1.0, 0.55 + 0.9 * tear, smoothstep(0.2, 0.8, t));   // brighter and darker patches, no holes
+	c = mix(c, vec3(0.16, 0.28, 1.0), (1.0 - smoothstep(0.04, 0.3, t)) * fx_night * 0.75);
 	float life = smoothstep(0.0, 0.05, age) * (1.0 - smoothstep(0.3, 1.0, age));
-	ALBEDO = c * shape * flick * life * 2.0;
+	float a = clamp(shape * flick * life, 0.0, 1.0);
+	ALBEDO = c * a * mix(0.75, 2.0, fx_night);
+	ALPHA = a * mix(0.35, 0.15, fx_night);
 }
 """
 ## Section 6: the muffler mesh heats up with every pop (heat 0..1) and glows orange (emission); it cools when the popping calms down.
@@ -158,7 +170,7 @@ func _ready() -> void:
 	for i in SND_COUNT:
 		var path := SND_PATH % i
 		if ResourceLoader.exists(path):
-			_clips.append(load(path) as AudioStream)
+			_clips.append(ResourceTrace.load_res(path) as AudioStream)
 		else:
 			push_warning("ExhaustFx: missing " + path)
 	for i in 3:   # a few players so quick pops do not cut each other off
@@ -177,6 +189,8 @@ func setup(tips: Array[Vector3]) -> void:
 	if _tex == null:
 		_tex = _make_tex()
 		_spark_mat = _make_mat()
+		_spark_mat.billboard_mode = BaseMaterial3D.BILLBOARD_DISABLED   # align_y: the streak lies along its flight
+		_spark_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 		_make_jet_assets()
 	for t in tips:
 		var pair: Array = []
@@ -262,9 +276,7 @@ static func _make_jet_assets() -> void:
 	m.cap_top = false
 	m.cap_bottom = false
 	_jet_mesh = m
-	var sh := Shader.new()
-	sh.code = FLAME_SHADER
-	_jet_shader = sh
+	_jet_shader = FireFx.shader("exhaust", FLAME_SHADER)
 
 
 func _make_jet() -> MeshInstance3D:
@@ -309,7 +321,7 @@ func _flame_step(a: float, jet: MeshInstance3D, mat: ShaderMaterial, bl: MeshIns
 	mat.set_shader_parameter("age", a)
 	bl.scale = Vector3.ONE * bsize * 0.45 * lerpf(0.7, 1.3, a)   # small: a big round halo looked fake
 	var k := 1.0 - a
-	bm.albedo_color = Color(bm.albedo_color.r, bm.albedo_color.g, bm.albedo_color.b, k * k * 0.4)
+	bm.albedo_color = Color(bm.albedo_color.r, bm.albedo_color.g, bm.albedo_color.b, k * k * 0.4 * FireFx.glow_mul())
 
 
 func _flame_off(jet: MeshInstance3D, bl: MeshInstance3D) -> void:
@@ -330,14 +342,14 @@ func pop(strength: float = 1.0) -> void:
 		heat = minf(heat + HEAT_PER_POP + HEAT_PER_POP_S * s, 1.0)
 	var pal := _flame_palette()
 	var fdur := lerpf(0.11, 0.2, s) * randf_range(0.9, 1.15)
-	var flen := lerpf(0.4, 1.15, s) * randf_range(0.8, 1.2) * FLAME_SCALE
+	var flen := lerpf(0.4, 1.15, s) * randf_range(0.8, 1.2) * FLAME_SCALE * lerpf(0.8, 1.25, FireFx.night)   # longer in the dark
 	var fwid := lerpf(0.07, 0.15, s) * randf_range(0.85, 1.15) * FLAME_SCALE
 	for i in _tips.size():
 		var k: int = _flip[i]
 		_flip[i] = 1 - k
 		var sp := (_spark[i] as Array)[k] as CPUParticles3D
 		var sv := s * randf_range(0.75, 1.0)
-		sp.amount = int(lerpf(8.0, float(MAX_SPARKS), sv))
+		sp.amount = int(lerpf(3.0, 9.0, sv))
 		sp.initial_velocity_min = 2.0 + 2.5 * sv
 		sp.initial_velocity_max = 5.0 + 7.0 * sv
 		sp.spread = lerpf(16.0, 28.0, sv)
@@ -368,7 +380,7 @@ func pop(strength: float = 1.0) -> void:
 		ftw.tween_callback(_flame_off.bind(jet, bl))
 		var l := _light[i] as SpotLight3D
 		l.light_color = Color(gc.r, gc.g, gc.b)
-		l.light_energy = 1.6 * s
+		l.light_energy = 2.2 * s * FireFx.light_mul()
 		l.visible = true
 		var tw := l.create_tween()
 		tw.tween_property(l, "light_energy", 0.0, 0.14)
@@ -460,12 +472,16 @@ func on_shift(up: bool) -> void:
 ## Section 6: the muffler mesh glows.  meshes = the MeshInstance3D nodes of the exhaust (found by name in Car.gd); each surface gets its own material copy.
 func set_glow_meshes(meshes: Array) -> void:
 	_glow_mats.clear()
+	var copies: Dictionary = {}   # source material -> this car's glowing copy (one per source, not one per surface)
 	for m in meshes:
 		var mi := m as MeshInstance3D
 		if mi == null or mi.mesh == null:
 			continue
 		for sidx in mi.mesh.get_surface_count():
 			var src := mi.get_active_material(sidx)
+			if copies.has(src):
+				mi.set_surface_override_material(sidx, copies[src])
+				continue
 			var mat: StandardMaterial3D
 			if src is StandardMaterial3D:
 				mat = (src as StandardMaterial3D).duplicate() as StandardMaterial3D
@@ -479,6 +495,7 @@ func set_glow_meshes(meshes: Array) -> void:
 			mat.emission_energy_multiplier = 0.0
 			mi.set_surface_override_material(sidx, mat)
 			_glow_mats.append(mat)
+			copies[src] = mat
 
 
 ## for cars whose glb has no separate exhaust mesh: short dark pipe stubs at the tips that glow the same way (rear_z = the rear end, car metres)

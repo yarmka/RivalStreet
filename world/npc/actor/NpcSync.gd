@@ -17,7 +17,7 @@ func net_info() -> Array:
 func net_place(x: float, z: float, yaw: float) -> void:
 	if not (is_finite(x) and is_finite(z) and is_finite(yaw)):
 		return
-	var np := Vector3(x, NpcPathData.ground_y, z)
+	var np := Vector3(x, NpcPathData.ground_at(x, z), z)
 	global_position = np
 	rotation.y = yaw
 	_snap_pos = np
@@ -31,7 +31,7 @@ func net_place(x: float, z: float, yaw: float) -> void:
 func net_snap(ts: float, x: float, z: float, yaw: float, spd: float, g: int, r: int) -> void:
 	if not (is_finite(ts) and is_finite(x) and is_finite(z) and is_finite(yaw) and is_finite(spd)):
 		return
-	var np := Vector3(x, NpcPathData.ground_y, z)
+	var np := Vector3(x, NpcPathData.ground_at(x, z), z)
 	var v := Vector3.ZERO
 	if _net_has and _snap_ts >= 0.0 and ts > _snap_ts + 0.001:
 		v = ((np - _snap_pos) / (ts - _snap_ts)).limit_length(8.0)
@@ -75,6 +75,7 @@ func net_hurt(zone: String, dir: Vector3, pos: Vector3) -> void:
 	if _dead:
 		return
 	_spawn_blood(pos, dir, 8)
+	NpcWounds.add(_skel, zone, pos, dir)
 	_scream(0.9)
 	var side: float = 1.0 if (pos - global_position).dot(global_basis.x) >= 0.0 else -1.0
 	_ensure_react()
@@ -86,7 +87,7 @@ func net_die(at: Vector3, yaw: float, dir: Vector3, push: Vector3, vel: Vector3)
 	if _dead:
 		return
 	if _net_has:
-		global_position = Vector3(at.x, NpcPathData.ground_y, at.z)
+		global_position = Vector3(at.x, NpcPathData.ground_at(at.x, at.z), at.z)
 		rotation.y = yaw
 	_blast_push = push
 	_blast_vel = vel

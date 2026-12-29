@@ -262,3 +262,54 @@ func _think_flee(delta: float) -> void:
 		_flee_prog_d = dist
 		_flee_prog_t = 0.0
 	_flee_pick_dir(need_hop)
+
+
+# ---------------------------------------------------------------- jumping out of the way of a fast car
+
+## A fast car (NpcWorld.car_pos / car_vel, > 5 m/s) that would pass closer than ~2 m in the next 1.3 s: the citizen jumps sideways out of its path (away from
+## the car's line, onto the free side, never through a wall) and scrams, then rejoins his route. Checked ~8x per second; a hop is not repeated for 2.5 s.
+func _scan_cars(delta: float) -> void:
+	_dodge_cd = maxf(_dodge_cd - delta, 0.0)
+	_car_scan_t -= delta
+	if _car_scan_t > 0.0:
+		return
+	_car_scan_t = 0.12
+	if _dodge_cd > 0.0 or _hop_active or _knocked or _dead or NpcWorld.car_pos.is_empty():
+		return
+	var me := Vector2(global_position.x, global_position.z)
+	for k in NpcWorld.car_pos.size():
+		var v: Vector2 = NpcWorld.car_vel[k]
+		var sp: float = v.length()
+		if sp < 5.0:
+			continue
+		var rel: Vector2 = me - NpcWorld.car_pos[k]
+		if rel.length() > 18.0:
+			continue
+		var dirv: Vector2 = v / sp
+		var along: float = rel.dot(dirv)
+		if along < 0.5 or along > sp * 1.3 + 2.0:
+			continue                          # behind the car / too far ahead to matter
+		var side: float = rel.dot(Vector2(-dirv.y, dirv.x))   # lateral offset from the car's line (+ = its left)
+		if absf(side) > 2.1:
+			continue
+		var away := Vector2(-dirv.y, dirv.x) * (1.0 if side >= 0.0 else -1.0)
+		for pick in [away, -away]:
+			var target: Vector2 = me + pick * 3.0
+			var space := get_world_3d().direct_space_state
+			var q := PhysicsRayQueryParameters3D.create(Vector3(me.x, global_position.y + 0.9, me.y), Vector3(target.x, global_position.y + 0.9, target.y))
+			q.collision_mask = 1
+			if not space.intersect_ray(q).is_empty():
+				continue
+			_pause_t = 0.0
+			_face = Vector2.ZERO
+			_hop_active = true
+			_hop_walk = false
+			gait = Gait.RUN
+			_hop_to = target
+			_hop_route = _route_index
+			_hop_s = _s
+			_hop_t = 0.0
+			_hop_limit = 2.5
+			_dodge_cd = 2.5
+			_scream(0.7)
+			return

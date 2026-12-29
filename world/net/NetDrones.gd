@@ -1,4 +1,4 @@
-extends "res://world/net/NetMining.gd"
+extends "res://world/net/NetBuilding.gd"
 
 
 ## كل نبضة إرسال: موقع ودوران درونّي (إذا تحرك) أو نبضة كل ~0.25 ث (للي دخل متأخراً). لما يختفي الدرون أرسل «انتهى».

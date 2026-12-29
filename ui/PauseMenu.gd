@@ -42,6 +42,13 @@ var _panel: PanelContainer
 var _list_box: VBoxContainer
 var _list_page: Control
 var _confirm_page: Control
+var _systems_page: Control
+var _tests_page: Control
+var _systems_scroll: ScrollContainer
+var _tests_scroll: ScrollContainer
+var _scroll_touch: int = -1       # finger that is dragging a list (the ScrollContainer does not get touch drags by itself here)
+var _last_drag_ms: int = 0        # a drag must not press the button under the finger when it ends
+var _sys_buttons: Dictionary = {}   # system id -> Button
 var _title: Label
 
 
@@ -56,6 +63,8 @@ func _ready() -> void:
 	_font.font_weight = 600
 	_build_ui()
 	_root.visible = false
+	SystemSwitches.reset_all()
+	TestSwitches.reset_all()
 	set_players([{"id": 1, "name": PP.player_name, "ping": 0, "role": "", "local": true}])
 
 
@@ -74,7 +83,7 @@ func _exit_tree() -> void:
 
 var _find_at := 0   # throttle: group lookups every 0.5s instead of every frame
 
-func _process(_delta: float) -> void:
+func _spike_pausemenu_process(_delta: float) -> void:
 	if (_touch == null or not is_instance_valid(_touch)) and Time.get_ticks_msec() >= _find_at:
 		_find_at = Time.get_ticks_msec() + 500
 		var found: Array[Node] = get_tree().get_nodes_in_group("touch_controls")
@@ -145,7 +154,7 @@ func open() -> void:
 		var players: Array[Node] = get_tree().get_nodes_in_group("player")
 		if not players.is_empty():
 			_locked_player = players[0]
-			_locked_player.set("controls_locked", true)
+			_locked_player.call("set_lock", &"pause", true)
 	else:
 		_froze_tree = true
 		get_tree().paused = true
@@ -162,7 +171,7 @@ func close() -> void:
 		get_tree().paused = false
 		_froze_tree = false
 	if _locked_player != null and is_instance_valid(_locked_player):
-		_locked_player.set("controls_locked", false)
+		_locked_player.call("set_lock", &"pause", false)
 	_locked_player = null
 	if _touch != null and is_instance_valid(_touch):
 		_touch.call("set_input_blocked", false)
@@ -236,11 +245,11 @@ func _style(color: Color, radius: int = 12, border: Color = Color(0, 0, 0, 0), b
 	return sb
 
 
-func _make_button(text: String, color: Color = COL_BTN, font_size: int = 26) -> Button:
+func _make_button(text: String, color: Color = COL_BTN, font_size: int = 20) -> Button:
 	var b := Button.new()
 	b.text = text
 	b.focus_mode = Control.FOCUS_NONE
-	b.custom_minimum_size = Vector2(0, 64)
+	b.custom_minimum_size = Vector2(0, 48)
 	b.add_theme_font_override("font", _font)
 	b.add_theme_font_size_override("font_size", font_size)
 	b.add_theme_color_override("font_color", COL_TEXT)
@@ -275,10 +284,10 @@ func _build_ui() -> void:
 	_root.add_child(dim)
 
 	_panel = PanelContainer.new()
-	_panel.anchor_left = 0.06
-	_panel.anchor_right = 0.94
-	_panel.anchor_top = 0.09
-	_panel.anchor_bottom = 0.91
+	_panel.anchor_left = 0.15
+	_panel.anchor_right = 0.85
+	_panel.anchor_top = 0.13
+	_panel.anchor_bottom = 0.87
 	_panel.add_theme_stylebox_override("panel", _style(COL_PANEL, 22, Color(1, 1, 1, 0.08), 2))
 	_root.add_child(_panel)
 
@@ -288,16 +297,22 @@ func _build_ui() -> void:
 
 	# ---- left column: actions
 	var left := VBoxContainer.new()
-	left.custom_minimum_size = Vector2(300, 0)
-	left.add_theme_constant_override("separation", 14)
+	left.custom_minimum_size = Vector2(230, 0)
+	left.add_theme_constant_override("separation", 8)
 	row.add_child(left)
-	left.add_child(_make_label("إيقاف مؤقت", 30, COL_MUTED))
+	left.add_child(_make_label("إيقاف مؤقت", 22, COL_MUTED))
 	var resume := _make_button("استئناف", COL_ACCENT)
 	resume.pressed.connect(close)
 	left.add_child(resume)
 	var settings := _make_button("الإعدادات")
 	settings.pressed.connect(_open_settings)
 	left.add_child(settings)
+	var systems_btn := _make_button("الأنظمة")
+	systems_btn.pressed.connect(_show_systems)
+	left.add_child(systems_btn)
+	var tests_btn := _make_button("اختبار الأحمال (برك / ضباب / نوافذ)")
+	tests_btn.pressed.connect(_show_tests)
+	left.add_child(tests_btn)
 	var respawn := _make_button("إعادة الظهور")
 	respawn.pressed.connect(_on_respawn)
 	left.add_child(respawn)
@@ -330,6 +345,10 @@ func _build_ui() -> void:
 
 	_confirm_page = _build_confirm_page()
 	right.add_child(_confirm_page)
+	_systems_page = _build_systems_page()
+	right.add_child(_systems_page)
+	_tests_page = _build_systems_page(true)
+	right.add_child(_tests_page)
 
 
 func _build_confirm_page() -> Control:
@@ -352,6 +371,128 @@ func _build_confirm_page() -> Control:
 func _show_page(page: String) -> void:
 	_list_page.visible = page == "list"
 	_confirm_page.visible = page == "confirm"
+	_systems_page.visible = page == "systems"
+	_tests_page.visible = page == "tests"
+
+
+# ------------------------------------------------------------------ systems switches (ui/SystemSwitches.gd)
+func _build_systems_page(tests: bool = false) -> Control:
+	var page := VBoxContainer.new()
+	page.add_theme_constant_override("separation", 10)
+	page.add_child(_make_label("اختبار الأحمال: شغّل / أطفئ كل ميزة لحالها" if tests else "أنظمة اللعبة", 28))
+	var scroll := ScrollContainer.new()
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	scroll.scroll_deadzone = 8
+	page.add_child(scroll)
+	if tests:
+		_tests_scroll = scroll
+	else:
+		_systems_scroll = scroll
+	var box := VBoxContainer.new()
+	box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	box.add_theme_constant_override("separation", 8)
+	scroll.add_child(box)
+	for s in ([] if tests else SystemSwitches.SYSTEMS):
+		var id: String = String(s[0])
+		var card := PanelContainer.new()
+		card.add_theme_stylebox_override("panel", _style(COL_ROW, 12))
+		var h := HBoxContainer.new()
+		h.add_theme_constant_override("separation", 14)
+		card.add_child(h)
+		var lbl := _make_label(String(s[1]), 26)
+		lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		h.add_child(lbl)
+		var b := _make_button("", COL_ACCENT, 22)
+		b.custom_minimum_size = Vector2(130, 52)
+		b.pressed.connect(_on_system_pressed.bind(id))
+		h.add_child(b)
+		_sys_buttons[id] = b
+		box.add_child(card)
+	for t in (TestSwitches.ITEMS if tests else []):
+		var tid: String = "t_" + String(t[0])
+		var tcard := PanelContainer.new()
+		tcard.add_theme_stylebox_override("panel", _style(COL_ROW, 12))
+		var th := HBoxContainer.new()
+		th.add_theme_constant_override("separation", 14)
+		tcard.add_child(th)
+		var tl := _make_label(String(t[1]), 26)
+		tl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		th.add_child(tl)
+		var tb := _make_button("", COL_ACCENT, 22)
+		tb.custom_minimum_size = Vector2(130, 52)
+		tb.pressed.connect(_on_system_pressed.bind(tid))
+		th.add_child(tb)
+		_sys_buttons[tid] = tb
+		box.add_child(tcard)
+	var back := _make_button("رجوع")
+	back.pressed.connect(_show_page.bind("list"))
+	page.add_child(back)
+	return page
+
+
+func _show_tests() -> void:
+	_refresh_systems()
+	_show_page("tests")
+
+
+func _show_systems() -> void:
+	_refresh_systems()
+	_show_page("systems")
+
+
+func _refresh_systems() -> void:
+	for id in _sys_buttons.keys():
+		var b: Button = _sys_buttons[id]
+		var on: bool = TestSwitches.is_on(String(id).substr(2)) if String(id).begins_with("t_") else SystemSwitches.is_on(String(id))
+		b.text = "مفتوح" if on else "مقفل"
+		b.add_theme_stylebox_override("normal", _style(COL_ACCENT if on else COL_DANGER, 12))
+		b.add_theme_stylebox_override("hover", _style(COL_ACCENT.lightened(0.12) if on else COL_DANGER.lightened(0.12), 12))
+		b.add_theme_stylebox_override("pressed", _style(COL_ACCENT.darkened(0.12) if on else COL_DANGER.darkened(0.12), 12))
+
+
+## Drag-to-scroll for the systems / tests lists (touch drag + mouse wheel), like the main menu's map list.
+func _input(event: InputEvent) -> void:
+	if _root == null or not _root.visible:
+		return
+	var sc: ScrollContainer = null
+	if _systems_page != null and _systems_page.visible:
+		sc = _systems_scroll
+	elif _tests_page != null and _tests_page.visible:
+		sc = _tests_scroll
+	if sc == null or not is_instance_valid(sc):
+		return
+	var rect: Rect2 = sc.get_global_rect()
+	if event is InputEventScreenTouch:
+		var st := event as InputEventScreenTouch
+		if st.pressed:
+			if rect.has_point(st.position):
+				_scroll_touch = st.index
+		elif st.index == _scroll_touch:
+			_scroll_touch = -1
+	elif event is InputEventScreenDrag:
+		var sd := event as InputEventScreenDrag
+		if sd.index == _scroll_touch:
+			sc.scroll_vertical -= int(round(sd.relative.y))
+			if absf(sd.relative.y) > 0.5:
+				_last_drag_ms = Time.get_ticks_msec()
+	elif event is InputEventMouseButton:
+		var mb := event as InputEventMouseButton
+		if mb.pressed and rect.has_point(mb.position):
+			if mb.button_index == MOUSE_BUTTON_WHEEL_DOWN:
+				sc.scroll_vertical += 90
+			elif mb.button_index == MOUSE_BUTTON_WHEEL_UP:
+				sc.scroll_vertical -= 90
+
+
+func _on_system_pressed(id: String) -> void:
+	if Time.get_ticks_msec() - _last_drag_ms < 250:
+		return   # the finger was dragging the list: that is not a button press
+	if id.begins_with("t_"):
+		TestSwitches.set_on(id.substr(2), not TestSwitches.is_on(id.substr(2)))
+	else:
+		SystemSwitches.set_on(id, not SystemSwitches.is_on(id), get_tree())
+	_refresh_systems()
 
 
 # ------------------------------------------------------------------ players list
@@ -443,6 +584,8 @@ func _on_respawn() -> void:
 
 ## "خروج" يرجع اللاعب إلى القائمة الرئيسية (لا يغلق اللعبة). إن لم توجد قائمة رئيسية يُغلق التطبيق كما كان.
 func _on_exit_confirmed() -> void:
+	SystemSwitches.reset_all()   # every system back ON before leaving the game
+	TestSwitches.reset_all()
 	exit_requested.emit()
 	close() # يفك التجميد ويرجّع التحكم ويخفي القائمة
 	var menu: Node = get_tree().get_first_node_in_group("main_menu")
@@ -457,3 +600,8 @@ func _open_settings() -> void:
 	var screen: Node = get_tree().get_first_node_in_group("settings_screen")
 	if screen != null and screen.has_method("open"):
 		screen.call("open")
+
+func _process(_delta: float) -> void:
+	var _sp: int = GameMonitor.t0()
+	_spike_pausemenu_process(_delta)
+	GameMonitor.t1("PauseMenu._process", _sp)

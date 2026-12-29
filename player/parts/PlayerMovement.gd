@@ -31,7 +31,8 @@ func _try_step_up(_delta: float) -> void:
 	if rise > 0.02 and col.get_normal().y > 0.7:
 		global_position.y += rise + 0.01
 		global_position += motion * 0.5 # a small nudge onto the step so slow walking does not slide back off
-		if _step_up_fx != null and not is_puppet and not _rolling:
+		# stair treads are left to the foot IK: the big curb leg-raise is only for real kerbs
+		if _step_up_fx != null and not is_puppet and not _rolling and rise > STAIR_MAX_RISE + 0.02:
 			_step_up_fx.call("start", rise)
 		_step_slow = 0.7   # walk more slowly while climbing the kerb
 		_step_dy -= rise + 0.01 # the body and camera are drawn at the old height and glide up (see _update_render_offset)
@@ -113,6 +114,11 @@ func _sync_gait_to_actual_speed(delta: float) -> void:
 	# animation drops to idle instead of running/walking in place.
 	var real_velocity: Vector3 = get_real_velocity()
 	var real_speed: float = Vector2(real_velocity.x, real_velocity.z).length()
+	# On a slope part of the real speed is vertical. Counting only the flat part made a normal climb look like "pushing into a wall":
+	# the blocked latch then capped the gait, the body slowed further and the player stopped on steep ground.
+	var on_slope: bool = is_on_floor() and get_floor_normal().y < 0.985
+	if on_slope:
+		real_speed = Vector3(real_velocity.x, maxf(real_velocity.y, 0.0), real_velocity.z).length()
 	_real_speed_smoothed = lerpf(_real_speed_smoothed, real_speed, 1.0 - exp(-18.0 * delta))
 	if not is_on_floor():
 		_anim_gait = gait
@@ -120,13 +126,16 @@ func _sync_gait_to_actual_speed(delta: float) -> void:
 		_blocked_latch = false
 		return
 	var commanded: float = _gait_to_speed(gait)
-	if _has_move_input and commanded >= 0.5 and _real_speed_smoothed < commanded * 0.45:
+	# A walkable slope is only "blocked" when the body is really stuck (almost no speed); flat ground keeps the old 45 % rule.
+	var blocked_ratio: float = 0.2 if on_slope else 0.45
+	if _has_move_input and commanded >= 0.5 and _real_speed_smoothed < commanded * blocked_ratio:
 		_blocked_timer += delta
-		if _blocked_timer > 0.12:
+		if _blocked_timer > (0.4 if on_slope else 0.12):
 			_blocked_latch = true
 	else:
 		_blocked_timer = 0.0
-	if _blocked_latch and (not _has_move_input or _real_speed_smoothed > walk_speed * 0.8):
+	var release_speed: float = commanded * 0.45 if on_slope else walk_speed * 0.8
+	if _blocked_latch and (not _has_move_input or _real_speed_smoothed > release_speed):
 		_blocked_latch = false
 	var anim_target: float = minf(gait, _speed_to_gait(_real_speed_smoothed + 0.03))
 	_anim_gait = lerpf(_anim_gait, anim_target, 1.0 - exp(-12.0 * delta)) # light smoothing: legs never jerk between speeds

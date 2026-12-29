@@ -10,7 +10,7 @@ extends RefCounted
 const MovementTuning = preload("res://player/movement/MovementTuning.gd")
 const MovementModule = preload("res://player/movement/MovementModule.gd")
 
-const ORDER: Array[String] = ["locomotion_physics", "transitions", "idle_turn", "turn_dynamics", "landing", "balance", "inertia", "reaction", "foot_ik"]
+const ORDER: Array[String] = ["motor", "locomotion_physics", "transitions", "idle_turn", "turn_dynamics", "landing", "balance", "inertia", "reaction", "env_contact", "foot_ik", "air_land"]
 
 var _p: Node
 var _mods: Dictionary = {}   # name -> MovementModule
@@ -26,6 +26,7 @@ func setup(player: Node) -> void:
 ## Each section adds ONE line here when its module is built, e.g.
 ##     _add("foot_ik", preload("res://player/movement/FootIK.gd").new())
 func _register_modules() -> void:
+	_add("motor", preload("res://player/movement/HumanMotorController.gd").new())   # first: balance reads its decisions
 	_add("locomotion_physics", preload("res://player/movement/LocomotionPhysics.gd").new())
 	_add("transitions", preload("res://player/movement/MoveTransitions.gd").new())
 	_add("idle_turn", preload("res://player/movement/IdleTurn.gd").new())   # before turn_dynamics: it switches the chest twist off while a clip turns the body
@@ -34,7 +35,9 @@ func _register_modules() -> void:
 	_add("balance", preload("res://player/movement/BalanceSystem.gd").new())
 	_add("landing", preload("res://player/movement/LandingDynamics.gd").new())
 	_add("inertia", preload("res://player/movement/InertiaSystem.gd").new())   # last speed changer: limits whatever the modules before it asked for
+	_add("env_contact", preload("res://player/movement/EnvContact.gd").new())   # after reaction: its arms win on a wall
 	_add("foot_ik", preload("res://player/movement/FootIK.gd").new())
+	_add("air_land", preload("res://player/movement/AirLand.gd").new())   # after foot_ik: it bends the legs from where the IK put the feet
 
 
 func _add(name_: String, mod: MovementModule) -> void:

@@ -28,6 +28,22 @@ func _wrap_time_scale(inner: AnimationNode) -> AnimationNodeBlendTree:
 	return tree
 
 
+## running_slide gets a second input: a loop cut from the same clip, blended in while the slide pose is held on a slope.
+func _add_slide_loop(tree: AnimationNodeBlendTree, clip_name: String) -> void:
+	if not _anim_player.has_animation_library(&"slide_gen"):
+		var library := AnimationLibrary.new()
+		library.add_animation(&"loop", preload("res://player/movement/SlideClips.gd").make_loop(_anim_player.get_animation(clip_name)))
+		_anim_player.add_animation_library(&"slide_gen", library)
+	var loop_node := AnimationNodeAnimation.new()
+	loop_node.animation = &"slide_gen/loop"
+	tree.add_node(&"loop_clip", loop_node, Vector2(300.0, 200.0))
+	tree.add_node(&"loop", AnimationNodeBlend2.new(), Vector2(500.0, 0.0))
+	tree.disconnect_node(&"output", 0)
+	tree.connect_node(&"loop", 0, &"ts")
+	tree.connect_node(&"loop", 1, &"loop_clip")
+	tree.connect_node(&"output", 0, &"loop")
+
+
 func _build_locomotion_tree(idle_clip: String) -> AnimationNodeBlendTree:
 	# One state for stand -> walk -> run -> sprint:
 	#   idle ------------------------------------+
@@ -136,15 +152,18 @@ func _setup_animation_tree() -> void:
 	machine.add_node("locomotion", _build_locomotion_tree(idle_clip_name))
 	machine.add_node("strafe", _wrap_time_scale(_strafe_space))
 
-	for alias_name in ["idle", "sneak_walk", "crouch_idle", "fall_loop", "jump", "run_jump", "land", "turn_left", "run_turn_right", "turn_180", "roll", "swim", "swim_idle", "swim_hold", "climb_out", "mine"] + MovementSystem.STATE_ALIASES + MoveTransitions.STATE_ALIASES + IdleTurnData.STATE_ALIASES:
+	for alias_name in ["idle", "sneak_walk", "crouch_idle", "fall_loop", "jump", "run_jump", "land", "turn_left", "run_turn_right", "turn_180", "roll", "swim", "swim_idle", "swim_hold", "climb_out"] + MovementSystem.STATE_ALIASES + IdleTurnData.STATE_ALIASES:
 		var clip_name := _find_clip([alias_name])
 		if clip_name.is_empty():
 			continue
 		var node := AnimationNodeAnimation.new()
 		node.animation = clip_name
 		var state_name := StringName(alias_name)
-		if alias_name in ["sneak_walk", "land", "jump", "run_jump", "roll", "mine"] or alias_name in MovementSystem.STATE_ALIASES or alias_name in MoveTransitions.STATE_ALIASES or alias_name in IdleTurnData.STATE_ALIASES:
-			machine.add_node(state_name, _wrap_time_scale(node))
+		if alias_name in ["sneak_walk", "land", "jump", "run_jump", "roll"] or alias_name in MovementSystem.STATE_ALIASES or alias_name in IdleTurnData.STATE_ALIASES:
+			var wrapped: AnimationNodeBlendTree = _wrap_time_scale(node)
+			if alias_name == "running_slide":
+				_add_slide_loop(wrapped, clip_name)
+			machine.add_node(state_name, wrapped)
 		else:
 			machine.add_node(state_name, node)
 		_clip_states[clip_name] = state_name
@@ -155,7 +174,7 @@ func _setup_animation_tree() -> void:
 			_clip_states[resolved] = &"locomotion" if clip_alias in ["walk", "slow_run", "fast_run"] else &"strafe"
 
 	var states: Array[StringName] = [&"locomotion", &"strafe"]
-	for alias_name in ["idle", "sneak_walk", "crouch_idle", "fall_loop", "jump", "run_jump", "land", "turn_left", "run_turn_right", "turn_180", "roll", "swim", "swim_idle", "swim_hold", "climb_out", "mine"] + MovementSystem.STATE_ALIASES + MoveTransitions.STATE_ALIASES + IdleTurnData.STATE_ALIASES:
+	for alias_name in ["idle", "sneak_walk", "crouch_idle", "fall_loop", "jump", "run_jump", "land", "turn_left", "run_turn_right", "turn_180", "roll", "swim", "swim_idle", "swim_hold", "climb_out"] + MovementSystem.STATE_ALIASES + IdleTurnData.STATE_ALIASES:
 		if machine.has_node(StringName(alias_name)):
 			states.append(StringName(alias_name))
 	for from_state in states:

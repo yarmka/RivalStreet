@@ -280,7 +280,7 @@ static func import_custom(path: String) -> String:
 ## تحميل صورة: الطريقة العادية (المستوردة)، ولو الصورة غير مستوردة (ما انعمل لها .import بالمحرر) نقرأها مباشرة من الملف
 static func _load_tex(path: String, mips: bool) -> Texture2D:
 	if ResourceLoader.exists(path):
-		var r: Resource = load(path)
+		var r: Resource = ResourceTrace.load_res(path)
 		if r is Texture2D:
 			return r
 	if FileAccess.file_exists(path):
@@ -289,7 +289,7 @@ static func _load_tex(path: String, mips: bool) -> Texture2D:
 			img.convert(Image.FORMAT_RGBA8)
 			if mips:
 				img.generate_mipmaps()
-			return ImageTexture.create_from_image(img)
+			return SafeTex.from_image(img)
 	return null
 
 

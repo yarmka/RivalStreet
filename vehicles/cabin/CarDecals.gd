@@ -327,7 +327,7 @@ static func _bake(vp: SubViewport, d: Decal, gen: int, emissive: bool) -> void:
 						img.decompress()
 					img.convert(Image.FORMAT_RGBA8)
 					img.generate_mipmaps()   # بدون mipmaps الـ Decal يتحبّب ويرتعش (aliasing) لما تتحرك الكاميرا/السيارة
-					var t := ImageTexture.create_from_image(img)
+					var t := SafeTex.from_image(img)
 					if emissive:
 						d.texture_emission = t
 						d.emission_energy = GLOW_MAX
@@ -514,7 +514,7 @@ static func _texture_for(p: Dictionary) -> Texture2D:
 	if fy:
 		img.flip_y()
 	img.generate_mipmaps()
-	var tex := ImageTexture.create_from_image(img)
+	var tex := SafeTex.from_image(img)
 	if _tex_cache.size() > 64:
 		_tex_cache.clear()
 	_tex_cache[key] = tex

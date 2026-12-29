@@ -61,7 +61,7 @@ static func _make_road_loop() -> AudioStreamWAV:
 
 func _ready() -> void:
 	# road-friction loop REMOVED (the constant friction noise while driving)
-	var s := load(PATH + "tyre_squeal.wav") as AudioStreamWAV
+	var s := ResourceTrace.load_res(PATH + "tyre_squeal.wav") as AudioStreamWAV
 	if s == null:
 		push_warning("TyreSfx: missing " + PATH + "tyre_squeal.wav")
 		return

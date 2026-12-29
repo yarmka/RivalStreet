@@ -184,8 +184,8 @@ class SkinThumb extends TapControl:
 	## أيقونات اختيارية للسكنات الإضافية: ضع ui/icons/skin_ch18.png و skin_ch08.png و skin_ch15.png؛ وبدونها تظهر أيقونة SWAT ملوّنة مؤقتاً.
 	const EXTRA_ICONS := {&"ch18": "res://ui/icons/skin_ch18.png", &"ch08": "res://ui/icons/skin_ch08.png", &"ch15": "res://ui/icons/skin_ch15.png"}
 	static var _extra_tex: Dictionary = {}
-	const YBOT_TEX: Texture2D = preload("res://ui/icons/skin_ybot.png")
-	const SWAT_TEX: Texture2D = preload("res://ui/icons/skin_swat.png")
+	static var YBOT_TEX: Texture2D = (load("res://ui/icons/skin_ybot.png") if ResourceLoader.exists("res://ui/icons/skin_ybot.png") else null)
+	static var SWAT_TEX: Texture2D = (load("res://ui/icons/skin_swat.png") if ResourceLoader.exists("res://ui/icons/skin_swat.png") else null)
 
 	func _ready() -> void:
 		if locked or skin_id == &"":
@@ -244,7 +244,7 @@ class SkinThumb extends TapControl:
 		var placeholder := false
 		if EXTRA_ICONS.has(skin_id) and not locked:
 			if not _extra_tex.has(skin_id) and ResourceLoader.exists(EXTRA_ICONS[skin_id]):
-				_extra_tex[skin_id] = load(EXTRA_ICONS[skin_id]) as Texture2D
+				_extra_tex[skin_id] = ResourceTrace.load_res(EXTRA_ICONS[skin_id]) as Texture2D
 			var et: Texture2D = _extra_tex.get(skin_id)
 			placeholder = et == null
 			tex = et if et != null else SWAT_TEX

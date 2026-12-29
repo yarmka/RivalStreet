@@ -1,33 +1,51 @@
 extends "res://vehicles/car/CarApi.gd"
 
+const LProf = preload("res://boot/LoadProfiler.gd")   # يقيس وقت كل جزء من بناء السيارة (يظهر في اللوق: SLOWEST-STEP)
+
 var _dash: Node3D   # the new instrument cluster (vehicles/CarDashboard.gd); null when the car has none
+
+
+## true = البناء في الخلفية / بطلب من الجوال: خطوة في كل فريم بدل تعليق واحد طويل (CarSystem يضبط "staged")
+func _breathe() -> void:
+	if has_meta("staged") and is_inside_tree():
+		await get_tree().process_frame
 
 
 func _ready() -> void:
 	process_priority = 100   # run after the player: the seated body (visual_root) is placed last each frame, nothing can push the driver forward
-	add_to_group("cars")   # world/LanNet.gd syncs every car of this group
 	VehicleImpact.attach(self)   # section 2: hits citizens while this device drives it
 	_apply_profile()
 	seats = SeatsScript.new(car_id, SIZE_MULT)   # SECTION 1 (passengers): the seat layout of this car
-	var scene := load(String(_prof["model"])) as PackedScene
+	var scene := ResourceTrace.load_res(String(_prof["model"])) as PackedScene
 	if scene == null:
 		push_warning("Car: model not found: " + String(_prof["model"]))
+		set_meta("built", true)
 		return
 	_model = scene.instantiate()
 	add_child(_model)
+	await _breathe()
 	_fit_model()
 	for _mi in _model.find_children("*", "MeshInstance3D", true, false):   # PERF: far cars are not drawn (no more 227 draw calls from parked cars)
 		(_mi as MeshInstance3D).visibility_range_end = 150.0
 		(_mi as MeshInstance3D).visibility_range_end_margin = 10.0
 	_add_missing_plates()   # SECTION 8: a car glb without LicensePlate_* nodes (the Audi) gets a rear one from its profile
+	var _pt := Time.get_ticks_msec()
 	CarDamage.prepare(_model, car_id)   # cuts the breakable parts that are no own nodes in the glb (BMW bumpers / hood, Challenger fascia / mirrors) out of their meshes
+	LProf.rec("car %s: damage prepare (قص الأجزاء)" % car_id, _pt, true)
+	await _breathe()
 	apply_local_look()   # شكل سيارتي المحفوظ من الكراج (لوحة + زجاج)
 	visibility_changed.connect(func() -> void:
 		if is_visible_in_tree():
 			_decals_refresh())
 	_decals_refresh()
+	await _breathe()
+	_pt = Time.get_ticks_msec()
 	_build_wheels()
+	LProf.rec("car %s: wheels" % car_id, _pt, true)
+	await _breathe()
+	_pt = Time.get_ticks_msec()
 	_build_collision()
+	LProf.rec("car %s: collision" % car_id, _pt, true)
 	_door = _model.find_child("Driver_Door*", true, false) as Node3D
 	if _door != null:
 		_door_rest = _door.transform
@@ -38,19 +56,40 @@ func _ready() -> void:
 	else:
 		push_warning("Car: Driver_Door node not found, the door will not open")
 	_setup_seat_doors()
+	_mirrors_on_doors()
+	var scr: Node3D = preload("res://vehicles/damage/ScrapeFx.gd").new()
+	scr.name = "ScrapeFx"
+	scr.set("car", self)
+	add_child(scr)
 	_build_ui()
+	await _breathe()
+	_pt = Time.get_ticks_msec()
 	_build_extras()
+	LProf.rec("car %s: extras (أضواء+دركسون)" % car_id, _pt, true)
+	await _breathe()
+	_pt = Time.get_ticks_msec()
 	_dmg = CarDamage.attach(self, _model, chassis, car_id)   # bumper / step / hood / mirrors / door can be shot or crashed off
 	_glass = CarGlass.attach(self, _model, chassis)   # windows: only the pane that is hit cracks / shatters (every car, with or without Part_* nodes)
+	LProf.rec("car %s: damage+glass attach" % car_id, _pt, true)
+	await _breathe()
+	_pt = Time.get_ticks_msec()
 	_dash = CarDashboard.attach(self, _model, car_id)   # SECTION 2 (dashboard): the new instrument cluster replaces the old one (vehicles/CarDashboard.gd)
 	if _dash != null and _dmg != null:
 		_dmg.attach_to_body(_dash)   # the cluster is part of the BODY: it leans, dives and bounces with it (before, only the model moved and the dials stood still)
+	LProf.rec("car %s: dashboard" % car_id, _pt, true)
+	await _breathe()
+	_pt = Time.get_ticks_msec()
 	CarMirrorScreens.attach(self, CarMirrors.resolve(self, _model, car_id), CarMirrorCams.eye_for(_prof))   # MIRRORS: side mirrors = a small camera + screen with a glass look (no real reflection); live only while I drive this car
+	LProf.rec("car %s: mirrors" % car_id, _pt, true)
 	_eng = EngineSfxScript.new()
 	_eng.name = "EngineSfx"
 	_eng.muted = not bool(_prof["engine_sound"])
 	if car_id == "nissan" or car_id == "challenger" or car_id == "landcruiser":
 		_eng.prefix = car_id   # the Nissan and the Dodge Challenger have their own recorded engine sound (audio/car/eng_<car_id>_*.wav); a missing file falls back to the BMW one (e.g. the start-up sound stays the old one)
+	if car_id == "challenger":
+		_eng.rev_set = "challenger"   # Challenger: 6 recorded rpm loops (audio/car/eng_challenger_r1..r6.wav), seamless; idle / start stay its own recordings
+	if car_id == "m5":
+		_eng.rev_set = "m5"   # M5: 6 recorded rpm levels + separate throttle-stomp clips (audio/car/eng_m5_r1..r6.wav, eng_m5_stomp1..5.wav); idle / start / door / turbo stay the old ones
 	if car_id == "supra":
 		_gbx.gear_top = Gearbox.TOP_5   # the Supra has a 5-speed gearbox
 	if _prof.has("gear_top"):
@@ -80,13 +119,16 @@ func _ready() -> void:
 			tips.append(Vector3(ex2, ey, rear_z + ez))
 			tips.append(Vector3(-ex2, ey, rear_z + ez))
 		_exh.setup(tips)
+		if _dmg != null:
+			_dmg.attach_to_body(_exh)   # pipes + flames lean and bounce with the body
 		# the muffler mesh itself glows when it pops a lot (found by name; a glb without one gets glowing pipe stubs at the tips)
 		var exh_meshes: Array = []
 		for n in _model.find_children("*", "MeshInstance3D", true, false):
 			if String(n.name).to_lower().contains("exhaust"):
 				exh_meshes.append(n)
 		if exh_meshes.is_empty():
-			_exh.add_tip_tubes(float(_prof.get("exh_r", 0.045)))
+			if not bool(_prof.get("model_exhaust", false)):   # the glb has its own pipes (under another node name): no generated stubs
+				_exh.add_tip_tubes(float(_prof.get("exh_r", 0.045)))
 		else:
 			_exh.set_glow_meshes(exh_meshes)
 		_gbx.shifted.connect(_exh.on_shift)   # sparks + a bang between every gear and the next
@@ -101,6 +143,8 @@ func _ready() -> void:
 		_marker(handle_pos, Color.RED)
 		_marker(seat_hips, Color.GREEN)
 		_marker(wheel_center, Color.BLUE)
+	add_to_group("cars")   # world/LanNet.gd syncs every car of this group (بعد اكتمال البناء فقط)
+	set_meta("built", true)
 
 
 ## SECTION 8: PlateText.apply writes the plate text on nodes named LicensePlate_*: a glb without them (Audi RS6) gets a rear node here (glb metres, the model is scaled afterwards)
@@ -173,3 +217,15 @@ func _marker(p: Vector3, c: Color) -> void:
 	m.material_override = mat
 	m.position = p
 	add_child(m)
+
+
+## the side mirrors are own nodes next to the doors: hang each one on its front door (after the hinge was measured) so it opens with it
+func _mirrors_on_doors() -> void:
+	var doors: Array[Node] = [_model.find_child("Driver_Door*", true, false), _model.find_child("Passenger_Door", true, false)]
+	for nm in ["Part_MirrorL", "Part_MirrorR", "Part_MirrorPX", "Part_MirrorNX"]:
+		var m := _model.find_child(nm, true, false) as Node3D
+		if m == null:
+			continue
+		var door := doors[0 if _aabb_of(m).get_center().x > 0.0 else 1] as Node3D
+		if door != null and not door.is_ancestor_of(m):
+			m.reparent(door, true)

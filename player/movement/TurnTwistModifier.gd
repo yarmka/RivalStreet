@@ -9,6 +9,8 @@ const SPINE_WEIGHTS: Array[float] = [0.2, 0.3, 0.5]   # Spine, Spine1, Spine2 (s
 var _pelvis: float = 0.0
 var _spine: float = 0.0
 var _shoulder: float = 0.0
+var _head: float = 0.0
+var _neck_ids: Array[int] = []
 var _w: float = 0.0
 var _resolved: bool = false
 var _hips: int = -1
@@ -19,10 +21,11 @@ var _last_frame: int = -1
 
 
 ## Set by TurnDynamics every frame (radians, + = turn left / counter-clockwise seen from above, like Basis(UP, a)).
-func set_angles(pelvis: float, spine: float, shoulder: float, _unused: float, weight: float) -> void:
+func set_angles(pelvis: float, spine: float, shoulder: float, head: float, weight: float) -> void:
 	_pelvis = pelvis
 	_spine = spine
 	_shoulder = shoulder
+	_head = head
 	_w = weight
 
 
@@ -53,6 +56,11 @@ func _resolve(sk: Skeleton3D) -> void:
 		var id: int = _find(sk, n)
 		if id >= 0:
 			_shoulder_ids.append(id)
+	_neck_ids.clear()
+	for n in ["Neck", "Head"]:
+		var id: int = _find(sk, n)
+		if id >= 0:
+			_neck_ids.append(id)
 	_leg_ids.clear()
 	for n in ["LeftUpLeg", "RightUpLeg"]:
 		var id: int = _find(sk, n)
@@ -83,6 +91,8 @@ func _apply() -> void:
 			_rot(sk, _spine_ids[i], _spine * SPINE_WEIGHTS[i] * k, sk_basis, sk_inv)
 	for id in _shoulder_ids:
 		_rot(sk, id, _shoulder * k, sk_basis, sk_inv)
+	for id in _neck_ids:
+		_rot(sk, id, _head * k / float(_neck_ids.size()), sk_basis, sk_inv)
 
 
 func _rot(sk: Skeleton3D, id: int, yaw: float, sk_basis: Basis, sk_inv: Basis) -> void:

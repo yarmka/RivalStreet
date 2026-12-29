@@ -161,6 +161,10 @@ func _begin_join(ip: String, pw: String, port: int = 24565) -> void:
 
 
 func _on_lan_joined(map_path: String) -> void:
+	if not _map_allowed(map_path):
+		_lan.leave()
+		_fail_loading("هذا الروم على ماب اختبار خاص بالأدمن")
+		return
 	if map_path.begins_with("res://") and ResourceLoader.exists(map_path):
 		_selected_map = map_path
 	_start_selected_map(0.25)

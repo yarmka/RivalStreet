@@ -35,10 +35,10 @@ func _process(delta: float) -> void:
 		_advance(d)
 		_apply_transform(d, false)
 		return
-	if _lod == Lod.MID:
-		# 30 - 90 m: the whole step (AI, walking, animation) 20 times a second with the time collected since the last one
+	if true:
+		# every visible citizen (near and mid): the whole step (AI, walking) 25 times a second with the time collected since the last one
 		_logic_acc += delta
-		if _logic_acc < MID_TICK:
+		if _logic_acc < AiRate.tick - 0.004:
 			return
 		delta = _logic_acc
 		_logic_acc = 0.0
@@ -89,7 +89,7 @@ func _tick_timers(delta: float) -> void:
 		_drip_t -= delta
 		if _drip_t <= 0.0:
 			_drip_t = 0.7 if speed > 0.5 else 1.5
-			BloodStains.add(get_tree().current_scene, Vector3(global_position.x, NpcPathData.ground_y + 0.02, global_position.z), Vector3.UP, randf_range(0.18, 0.32), 90.0, true)
+			BloodStains.add(get_tree().current_scene, Vector3(global_position.x, NpcPathData.ground_at(global_position.x, global_position.z) + 0.02, global_position.z), Vector3.UP, randf_range(0.18, 0.32), 90.0, true)
 	for k in _stop_cd.keys():
 		var left: float = float(_stop_cd[k]) - delta
 		if left <= 0.0:
@@ -101,6 +101,7 @@ func _tick_timers(delta: float) -> void:
 func _think(delta: float) -> void:
 	_react_cd = maxf(_react_cd - delta, 0.0)
 	if _react == React.NONE:
+		_scan_cars(delta)
 		_scan_aim(delta)
 	if _react == React.NONE or _react == React.FLEE:
 		_scan_danger(delta)

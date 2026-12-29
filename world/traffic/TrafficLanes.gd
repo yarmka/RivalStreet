@@ -2,17 +2,32 @@ extends RefCounted
 class_name TrafficLanes
 ## Section 1 (car traffic): the road graph of the cars, independent of the pedestrian routes (world/npc/NpcPathData.gd).
 ## Same space as world/CityLayout.gd: CityRoot local metres, (x, z) as Vector2. Use to_world() for world space.
-## Baked by tools/bake/ from the street raster (city glb road mesh = assets/map/asphalt/road_mask.png + the east streets of CityLayout.ROADS).
-## Re-baked 2026-12-05: every lane line was checked to lie on asphalt. Do not edit by hand.
+## Nothing is baked by a tool or stored in the repo: NODES / EDGES are generated on the device from the street plan of the new city
+## (world/city2/CityNet.gd, same plan as the painted asphalt). world/city2/PathBake.gd (run by boot/BakeManager.gd on the loading screen)
+## checks every lane and that the whole graph is connected. Generated: do not edit by hand.
 ## NODES: x, z, half width of the horizontal street here, half width of the vertical street here (0 = no such street), repeated.
 ## EDGES: a, b, street width, repeated. Every edge carries two one-way lanes (right-hand traffic, a->b and b->a).
 ## Section 2 (AI) builds on: lane_points(), connector(), next_nodes(), is_junction(), edge_count()/edge_ends().
 
-const NODES: Array = [-229.6,-172.3,5.8,5.8,-200.8,-172.3,5.8,5.5,-172.1,-172.3,5.8,5.8,-114.3,-172.3,5.8,5.5,-85.6,-172.3,5.8,5.8,-42.3,-172.3,5.8,5.5,0.7,-172.3,5.8,5.5,71.2,-172.3,5.8,5.5,136.7,-172.3,5.8,0,-229.6,-143.6,5.5,5.8,-200.8,-143.6,5.5,5.5,-172.1,-143.6,5.5,5.8,-143.3,-143.6,5.5,5.5,-114.3,-143.6,5.5,5.5,-85.6,-143.6,5.5,5.8,-42.3,-143.6,5.5,5.5,0.7,-143.6,5.5,5.5,71.2,-143.6,5.5,5.5,136.7,-143.6,5.5,0,-229.6,-114.8,5.8,5.8,-172.1,-114.8,5.8,5.8,-143.3,-114.8,5.8,5.5,-114.3,-114.8,5.8,5.5,-85.6,-114.8,5.8,5.8,-56.8,-114.8,5.8,5.5,-42.3,-114.8,5.8,5.5,-28.1,-114.8,5.8,5.8,0.7,-114.8,5.8,5.5,71.2,-114.8,5.8,5.5,136.7,-114.8,5.8,0,-301.6,-100.3,5.8,5.8,-229.6,-100.3,5.8,5.8,-186.3,-86.1,5.5,5.5,-172.1,-86.1,5.5,5.8,0.7,-86.1,5.5,5.5,71.2,-86.1,5.5,5.5,-301.6,-57.3,5.8,5.8,-229.6,-57.3,5.8,5.8,-186.3,-57.3,5.8,5.5,-172.1,-57.3,5.8,5.8,-114.3,-57.3,5.8,5.5,-85.6,-57.3,5.8,5.8,-56.8,-57.3,5.8,5.5,-28.1,-57.3,5.8,5.8,0.7,-57.3,5.8,5.5,71.2,-57.3,5.8,5.5,136.7,-57.3,5.8,0,-200.8,-28.3,5.8,5.5,-172.1,-28.3,5.8,5.8,-114.3,-28.3,5.8,5.5,-56.8,-28.3,5.8,5.5,-28.1,-28.3,5.8,5.8,0.7,-28.6,5.5,5.5,71.2,-28.6,5.5,5.5,136.7,-28.6,5.5,0,-229.6,0.4,5.5,5.8,-200.8,0.4,5.5,5.5,-172.1,0.4,5.5,5.8,-114.3,0.4,5.5,5.5,-79.8,0.4,5.5,0,0.7,0.4,5.5,5.5,71.2,0.4,5.5,5.5,136.7,0.4,5.5,0,-301.6,-37.1,0,5.8,-56.8,5.9,0,5.5,-28.1,-94.6,0,5.8]
-const EDGES: Array = [0,1,11.5,1,2,11.5,2,3,11.5,3,4,11.5,4,5,11.5,5,6,11.5,6,7,11.5,7,8,11.5,9,10,11,11,12,11,12,13,11,14,15,11,16,17,11,17,18,11,19,20,11.5,20,21,11.5,21,22,11.5,22,23,11.5,23,24,11.5,24,25,11.5,25,26,11.5,27,28,11.5,28,29,11.5,30,31,11.5,32,33,11,34,35,11,36,37,11.5,37,38,11.5,38,39,11.5,39,40,11.5,40,41,11.5,41,42,11.5,42,43,11.5,43,44,11.5,44,45,11.5,45,46,11.5,47,48,11.5,48,49,11.5,50,51,11.5,52,53,11,53,54,11,55,56,11,56,57,11,57,58,11,58,59,11,60,61,11,61,62,11,30,36,11.5,36,63,11.5,0,9,11.5,9,19,11.5,19,31,11.5,31,37,11.5,37,55,11.5,1,10,11,47,56,11,32,38,11,2,11,11.5,11,20,11.5,20,33,11.5,39,48,11.5,48,57,11.5,12,21,11,3,13,11,13,22,11,22,40,11,40,49,11,49,58,11,4,14,11.5,14,23,11.5,23,41,11.5,24,42,11,42,50,11,50,64,11,5,15,11,15,25,11,26,65,11.5,43,51,11.5,6,16,11,16,27,11,27,34,11,34,44,11,44,52,11,52,60,11,7,17,11,17,28,11,28,35,11,35,45,11,45,53,11,53,61,11]
+const _Net = preload("res://world/city2/CityNet.gd")
+static var NODES: Array = _Net.traffic_nodes()
+static var EDGES: Array = _Net.traffic_edges()
 
 const LANE_OFFSET_K: float = 0.25     # lane centre = street width * 0.25 right of the street centre line
 const STOP_SETBACK: float = 0.5       # stop line distance from the crossing street's kerb
+
+const _Layout = preload("res://world/CityLayout.gd")
+const EAST_ROAD_LIFT: float = 0.18    # the east streets (CityLayout.ROADS) are a plane 0.20 m above the CityRoot origin, the glb streets are at 0.02: cars there sank 18 cm into the asphalt
+
+## Extra height of the road surface at world x/z (0 on the glb streets, EAST_ROAD_LIFT on the added east streets).
+static func road_lift(wp: Vector2) -> float:
+	var p: Vector2 = wp - NpcPathData.world_offset
+	var rd: Array = _Layout.ROADS
+	for i in range(0, rd.size(), 5):
+		if p.x >= float(rd[i]) - 0.5 and p.x <= float(rd[i + 2]) + 0.5 and p.y >= float(rd[i + 1]) - 0.5 and p.y <= float(rd[i + 3]) + 0.5:
+			return EAST_ROAD_LIFT
+	return 0.0
+
 
 static var show_on_minimap: bool = true   # the minimap draws the car lanes (ui/Minimap.gd)
 static var _adj: Array = []

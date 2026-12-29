@@ -5,6 +5,7 @@ extends Node3D
 
 const HeliBullet = preload("res://weapons/HeliBullet.gd")
 const BulletFx = preload("res://weapons/BulletFx.gd")
+const FireFx = preload("res://weapons/FireFx.gd")
 
 const MUZZLES: Array[Vector3] = [Vector3(0.975, 0.66, 1.06), Vector3(-0.975, 0.66, 1.06)]   # model space (nose = +Z): the barrel ends
 const RATE := 9.0              # rounds per second (both guns together, alternating)
@@ -13,9 +14,9 @@ const SPIN_UP := 0.6           # s between pressing FIRE and the first round: th
 const REMOTE_HOLD := 0.30      # s: another player's gun keeps sounding this long after the last round we received
 
 # minigun sound: start (barrels spin up + first rounds) -> seamless loop while firing -> end (spin down). Cut from 1-minigun.mp3.
-const SND_START := preload("res://audio/minigun/minigun_start.ogg")
-const SND_LOOP := preload("res://audio/minigun/minigun_loop.ogg")
-const SND_END := preload("res://audio/minigun/minigun_end.ogg")
+static var SND_START: AudioStream = (load("res://audio/minigun/minigun_start.ogg") if ResourceLoader.exists("res://audio/minigun/minigun_start.ogg") else null)
+static var SND_LOOP: AudioStream = (load("res://audio/minigun/minigun_loop.ogg") if ResourceLoader.exists("res://audio/minigun/minigun_loop.ogg") else null)
+static var SND_END: AudioStream = (load("res://audio/minigun/minigun_end.ogg") if ResourceLoader.exists("res://audio/minigun/minigun_end.ogg") else null)
 const SND_POS := Vector3(0.0, 0.7, 1.0)   # model space, between the two guns
 const SND_DB := 2.0
 
@@ -70,7 +71,7 @@ func _sound(want: bool) -> void:
 			else:
 				_snd = 1
 				_p_start.play()
-		elif _snd == 1 and _p_start.playing and _p_start.get_playback_position() >= SND_START.get_length() - 0.04:
+		elif _snd == 1 and _p_start.playing and _p_start.get_playback_position() >= (SND_START.get_length() if SND_START != null else 0.0) - 0.04:
 			_snd = 2                   # hand over to the loop a few ms before the clip ends: no gap, no click
 			_p_loop.play()
 		elif _snd == 1 and not _p_start.playing:
@@ -121,9 +122,7 @@ func _physics_process(delta: float) -> void:
 	for r in heli.get("_pilot_rids"):
 		excl.append(r)
 	var peer := multiplayer.get_unique_id() if multiplayer.multiplayer_peer != null else 0
-	var b := HeliBullet.new()
-	b.setup(from, dir, excl, true, peer)
-	root.add_child(b)
+	HeliBullet.spawn(root, from, dir, excl, true, peer)
 	flash(root, from, dir)
 	var lan := get_tree().get_first_node_in_group("lan_net")
 	if lan != null and lan.has_method("send_heli_gun"):
@@ -135,12 +134,12 @@ static var _flash_lights: Array[OmniLight3D] = []   # pool: the gun fires 9 roun
 
 
 static func flash(root: Node, from: Vector3, dir: Vector3) -> void:
-	BulletFx.muzzle_flash(root, from)
+	BulletFx.muzzle_flash(root, from, dir)
 	var l: OmniLight3D = null
 	while not _flash_lights.is_empty() and l == null:
-		var c: OmniLight3D = _flash_lights.pop_back()
+		var c = _flash_lights.pop_back()
 		if is_instance_valid(c):
-			l = c
+			l = c as OmniLight3D
 	if l == null:
 		l = OmniLight3D.new()
 		l.light_color = FLASH_RGB
@@ -148,6 +147,7 @@ static func flash(root: Node, from: Vector3, dir: Vector3) -> void:
 		l.omni_range = 9.0
 		l.shadow_enabled = false
 	root.add_child(l)
+	l.light_energy = 2.5 * FireFx.light_mul()
 	l.global_position = from + dir * 0.3
 	root.get_tree().create_timer(0.05).timeout.connect(func() -> void:
 		if not is_instance_valid(l):

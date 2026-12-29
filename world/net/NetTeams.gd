@@ -3,32 +3,58 @@ extends "res://world/net/NetRooms.gd"
 
 # ───────────── Auth (الخادم يتحقق من كلمة المرور) ─────────────
 
+## Guest side: the host sent a one-time nonce -> answer with _hello (the password itself never travels, only the proof).
+@rpc("authority", "reliable")
+func _challenge(nonce: String) -> void:
+	if multiplayer.is_server() or nonce.length() > 64:
+		return
+	_hello.rpc_id(1, _pw_proof(_pending_pw, nonce), _my_name, NET_PROTOCOL)
+
+
 @rpc("any_peer", "reliable")
 func _hello(pw: String, pname: String, proto: int = 0) -> void:
 	if not multiplayer.is_server():
 		return
 	var id := multiplayer.get_remote_sender_id()
+	if _authed.has(id):   # a repeated _hello must not re-send the whole world or re-announce him
+		return
+	if pw.length() > 128 or pname.length() > 64:
+		_reject(id, "طلب دخول غير صالح")
+		return
 	if proto != NET_PROTOCOL:   # a different build of the game: its packets would not match ours
-		_denied.rpc_id(id, "نسخة اللعبة عندك مختلفة عن نسخة المضيف، حدّث اللعبة وجرّب مرة ثانية")
-		await get_tree().create_timer(0.3).timeout
-		if multiplayer.multiplayer_peer != null:
-			multiplayer.multiplayer_peer.disconnect_peer(id)
+		_reject(id, "نسخة اللعبة عندك مختلفة عن نسخة المضيف، حدّث اللعبة وجرّب مرة ثانية")
 		return
-	if _password != "" and pw != _password:
-		_denied.rpc_id(id, "كلمة المرور غير صحيحة")
-		await get_tree().create_timer(0.3).timeout
-		if multiplayer.multiplayer_peer != null:
-			multiplayer.multiplayer_peer.disconnect_peer(id)
+	if not _auth_nonce.has(id):   # no challenge was sent to this connection, or it was already answered
 		return
-	if multiplayer.get_peers().size() + 1 > int(_room.get("max", 10)):
-		_denied.rpc_id(id, "الروم ممتلئ")
+	var nonce: String = _auth_nonce[id]
+	_auth_nonce.erase(id)
+	var ip := _peer_ip(id)
+	if _pw_locked(ip):
+		_reject(id, "محاولات خاطئة كثيرة، انتظر دقيقة وجرّب مرة ثانية")
 		return
+	if _password != "" and pw != _pw_proof(_password, nonce):
+		_pw_fail(ip)
+		_reject(id, "كلمة المرور غير صحيحة")
+		return
+	if _authed.size() + 2 > int(_room.get("max", 10)):   # (host + authenticated guests + this one)
+		_reject(id, "الروم ممتلئ")
+		return
+	_pw_fails.erase(ip)
 	_authed[id] = true
 	var clean := pname.strip_edges().substr(0, 20)
 	if clean.is_empty():
 		clean = "Player"
 	_names[id] = clean
+	var back = _recent_left.get(clean)   # he lost his connection a moment ago (another app, screen off) and is back: his team is kept for him
+	if back != null:
+		_recent_left.erase(clean)
+		var bt := String(back[0])
+		if Time.get_ticks_msec() - int(back[1]) <= REJOIN_RESTORE_MS and _team_count(bt, id) < FpsTeams.TEAM_SIZE:
+			_teams[id] = bt
+			_rdy.erase(id)
+			_broadcast_teams()
 	_accepted.rpc_id(id, str(_room.get("map", "")))
+	_send_my_avatar(id)   # my picture goes only to authenticated peers
 	var nm := get_tree().get_first_node_in_group("npc_manager")
 	if nm != null:
 		nm.call("net_dirty")   # the newcomer gets the citizens at once
@@ -41,7 +67,7 @@ func _hello(pw: String, pname: String, proto: int = 0) -> void:
 	if not _dmg_acc.is_empty():
 		_sync_damage.rpc_id(id, _dmg_acc)
 	if not _build_db.is_empty():
-		_b_snapshot.rpc_id(id, _build_db)   # every piece built so far (with its damage)
+		call("_send_build_snapshot", id)   # every piece built so far (with its damage), in batches
 	if has_method("send_cardmg_snapshot"):
 		call("send_cardmg_snapshot", id)   # damaged cars (parts, tyres, windows, fire)
 	var vsnap: Dictionary = _vein_snapshot_data()
@@ -54,15 +80,10 @@ func _hello(pw: String, pname: String, proto: int = 0) -> void:
 
 
 @rpc("authority", "reliable")
-func _denied(reason: String) -> void:
-	leave()
-	join_failed.emit(reason)
-
-
-@rpc("authority", "reliable")
 func _accepted(map_path: String) -> void:
 	in_room = true
 	_kick_resync()
+	_send_my_avatar(1)
 	joined.emit(map_path)
 
 

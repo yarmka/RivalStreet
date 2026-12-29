@@ -240,3 +240,20 @@ func _crash_sparks(strength: float) -> void:
 
 func _side_contact() -> bool:
 	return false
+
+
+## Declared here because CarPassengers (an ancestor of CarBoarding) uses them; CarBoarding overrides the functions.
+const BOARD_CAM_ARM := 2.7   # m: the player's own camera is pulled back this far while he boards / leaves, so the animation (hand on the handle) can be seen
+var _cam_ign := false
+
+
+func _cam_ignore_car(p: CharacterPlayer, on: bool) -> void:
+	pass
+
+
+func _door_view_pose(p: CharacterPlayer, side: float = 1.0) -> Dictionary:
+	return {}
+
+
+func _cam_face_door(p: CharacterPlayer, dt: float, side: float = 1.0) -> void:
+	pass

@@ -111,6 +111,9 @@ func _pointer(idx: int, pos: Vector2, down: bool) -> void:
 					reload()
 			"aim":
 				_touches[idx] = "aim"
+				_aim_press_ms = Time.get_ticks_msec()
+				_aim_was = _aiming
+				_aim_long_done = false
 				if equipped and state != S.HOLSTERING and state != S.HIDDEN:
 					_aiming = not _aiming
 			"dot":

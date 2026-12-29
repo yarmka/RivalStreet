@@ -30,6 +30,19 @@ static func damage(sev: float) -> float:
 	return lerpf(12.0, 160.0, pow(sev, 1.15))     # a citizen has 100 HP: ~40 km/h and up kills
 
 
+static var _npc_frame: int = -1
+static var _npc_list: Array[Node] = []
+
+
+## The citizen list is built ONCE per physics frame and shared by every car (was: one new array per car per step, 25+ cars).
+func _npcs() -> Array[Node]:
+	var fr: int = Engine.get_physics_frames()
+	if fr != _npc_frame:
+		_npc_frame = fr
+		_npc_list = get_tree().get_nodes_in_group("npc")
+	return _npc_list
+
+
 func _info() -> Dictionary:
 	if car is CarVehicle:
 		if not bool(car.get("_drive")) or bool(car.get("_remote")):
@@ -39,6 +52,12 @@ func _info() -> Dictionary:
 			return {}
 		return {"vel": ch.linear_velocity, "xf": ch.global_transform, "center": ch.global_position,
 			"half": Vector2((car as CarVehicle).half_track + 0.1, (car as CarVehicle).real_length * 0.5), "mass": (car as CarVehicle).p_mass}
+	if car is MotoBike:
+		var m := car as MotoBike
+		if m.freeze:
+			return {}
+		return {"vel": m.linear_velocity, "xf": m.global_transform, "center": m.global_position,
+			"half": Vector2(0.35, 1.1), "mass": MotoBike.MASS}
 	if car is TrafficCar:
 		var t := car as TrafficCar
 		if t.puppet or t.wrecked or t.model == null:
@@ -69,6 +88,8 @@ func _physics_process(delta: float) -> void:
 			_cd.erase(k)
 	if car == null or not car.is_inside_tree():
 		return
+	if car is TrafficCar and (car as TrafficCar).lod >= 2:
+		return   # hidden / far traffic car: nobody can see a run-over there (it used to scan every citizen on every physics step)
 	var info := _info()
 	if info.is_empty():
 		return
@@ -85,7 +106,7 @@ func _physics_process(delta: float) -> void:
 	var fwd := flat / spd
 	var near_r: float = half.x + half.y + 2.0 * REACH   # every citizen the box test below can accept is inside this flat radius: the rest skip the calls
 	var near_r2: float = near_r * near_r
-	for n in get_tree().get_nodes_in_group("npc"):
+	for n in _npcs():
 		var a := n as NpcActor
 		if a == null:
 			continue
@@ -112,7 +133,7 @@ func _hit_players(info: Dictionary, _vel: Vector3, spd: float, fwd: Vector3, bx:
 	var lan: Node = get_tree().get_first_node_in_group("lan_net")
 	if car is TrafficCar:
 		var p := get_tree().get_first_node_in_group("player") as CharacterPlayer
-		if p != null and not p.is_puppet and not p.is_dead() and not p.is_down() and not p.car_busy and not _cd.has(-1) and _inside(p.global_position, c, fwd, bx, bz, half):
+		if p != null and not p.is_puppet and not p.is_dead() and not p.is_down() and (not p.car_busy or p.has_meta("on_bike")) and not _cd.has(-1) and _inside(p.global_position, c, fwd, bx, bz, half):
 			_cd[-1] = COOLDOWN
 			p.vehicle_hit(amount, impulse, spd)
 			_blood(p.global_position, sev, c, lan, p)
@@ -134,12 +155,14 @@ func _inside(pos: Vector3, c: Vector3, fwd: Vector3, bx: Vector3, bz: Vector3, h
 
 func _hit(a: NpcActor, vel: Vector3, mass: float, c: Vector3) -> void:
 	_cd[a.get_instance_id()] = COOLDOWN
+	if car is MotoBike:
+		(car as MotoBike).hit_person(a.global_position + Vector3.UP * 0.8)
 	var lan: Node = get_tree().get_first_node_in_group("lan_net")
 	if a.puppet:
 		if lan != null:
 			lan.call("client_npc_car", a.net_id, vel, mass, c)
 	else:
-		if car is CarVehicle:
+		if car is CarVehicle or car is MotoBike:
 			a.credit_peer = a.multiplayer.get_unique_id() if a.multiplayer.multiplayer_peer != null else 1   # I drive this car
 			var w: WantedSystem = WantedSystem.of(self)   # running a citizen over is a crime (1 star)
 			if w != null:

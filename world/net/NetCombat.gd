@@ -5,11 +5,11 @@ extends "res://world/net/NetVehicles.gd"
 func send_shot(from: Vector3, to: Vector3) -> void:
 	if not in_room or multiplayer.multiplayer_peer == null or multiplayer.get_peers().is_empty():
 		return
-	_shot.rpc(from, to)
+	_shot.rpc(from, to, NetInterp.clock())
 
 
 @rpc("any_peer", "unreliable")
-func _shot(from: Vector3, to: Vector3) -> void:
+func _shot(from: Vector3, to: Vector3, ts: float = -1.0) -> void:
 	var id := multiplayer.get_remote_sender_id()
 	if multiplayer.is_server() and not _authed.has(id):
 		return
@@ -19,17 +19,41 @@ func _shot(from: Vector3, to: Vector3) -> void:
 		return   # section 1: nobody can flood everybody with tracers / shot sounds
 	if multiplayer.is_server():
 		NpcWorld.report_danger(from, 80.0, false)   # RivalStreet S6: the host's citizens hear the other player's shot too
-	_later(id, _shot_fx.bind(id, from, to))
+	_later(id, _shot_fx.bind(id, from, to), ts)
 
 
 ## Runs an effect of player `id` when his drawn body (shown in the past) reaches that moment.
-func _later(id: int, f: Callable) -> void:
+## ts = the sender's clock when it happened (NetInterp.clock()): the effect waits exactly until his drawn body reaches that moment
+## (a late packet runs at once, an early one waits at most 0.5 s). Without ts the fixed interpolation delay is used.
+## One queue (see _later_tick) instead of a SceneTreeTimer for every shot / explosion.
+func _later(id: int, f: Callable, ts: float = -1.0) -> void:
 	var av = _avatars.get(id)
 	var ni: NetInterp = av.get_meta("ni", null) if av != null and is_instance_valid(av) else null
 	if ni == null or not ni.has_data():
 		f.call()
-	else:
-		get_tree().create_timer(ni.delay).timeout.connect(f)
+		return
+	var delay: float = ni.delay
+	if is_finite(ts) and ts >= 0.0:
+		delay = clampf(ts - ni.render_time(), 0.0, 0.5)
+	if delay <= 0.005:
+		f.call()
+		return
+	if _later_q.size() > 400:
+		return   # (a flood: drop the effect, it is only show)
+	_later_q.append([Time.get_ticks_msec() + int(delay * 1000.0), f])
+
+
+func _later_tick() -> void:
+	if _later_q.is_empty():
+		return
+	var now := Time.get_ticks_msec()
+	var keep: Array = []
+	for e in _later_q:
+		if int(e[0]) > now:
+			keep.append(e)
+		elif (e[1] as Callable).is_valid():
+			(e[1] as Callable).call()
+	_later_q = keep
 
 
 func _shot_fx(id: int, from: Vector3, to: Vector3) -> void:
@@ -91,26 +115,24 @@ func _rocket_fx(id: int, from: Vector3, dir: Vector3, skip: float) -> void:
 func send_heli_gun(from: Vector3, dir: Vector3) -> void:
 	if not in_room or multiplayer.multiplayer_peer == null or multiplayer.get_peers().is_empty():
 		return
-	_heli_gun.rpc(from, dir)
+	_heli_gun.rpc(from, dir, NetInterp.clock())
 
 
 @rpc("any_peer", "unreliable")
-func _heli_gun(from: Vector3, dir: Vector3) -> void:
+func _heli_gun(from: Vector3, dir: Vector3, ts: float = -1.0) -> void:
 	var id := multiplayer.get_remote_sender_id()
 	if multiplayer.is_server() and not _authed.has(id):
 		return
 	if dir.length() < 0.5:
 		return
-	_later(id, _heli_gun_fx.bind(id, from, dir))
+	_later(id, _heli_gun_fx.bind(id, from, dir), ts)
 
 
 func _heli_gun_fx(id: int, from: Vector3, dir: Vector3) -> void:
 	var root := get_tree().current_scene
 	if root == null:
 		return
-	var b := HeliBullet.new()
-	b.setup(from, dir.normalized(), [], false, id)
-	root.add_child(b)
+	HeliBullet.spawn(root, from, dir.normalized(), [], false, id)
 	HeliGun.flash(root, from, dir.normalized())
 	for h in get_tree().get_nodes_in_group("heli_puppets"):   # that player's helicopter: keeps its minigun sound running
 		if is_instance_valid(h) and int(h.get("_owner_peer")) == id:
@@ -120,21 +142,21 @@ func _heli_gun_fx(id: int, from: Vector3, dir: Vector3) -> void:
 			break
 
 
-func send_blast(pos: Vector3, normal: Vector3) -> void:
+func send_blast(pos: Vector3, normal: Vector3, car: bool = false) -> void:
 	if not in_room or multiplayer.multiplayer_peer == null or multiplayer.get_peers().is_empty():
 		return
-	_blast.rpc(pos, normal)
+	_blast.rpc(pos, normal, NetInterp.clock(), car)   # car = a car explosion: the others show it without the shock wave
 
 
 @rpc("any_peer", "call_remote", "reliable", 8)
-func _blast(pos: Vector3, normal: Vector3) -> void:
+func _blast(pos: Vector3, normal: Vector3, ts: float = -1.0, car: bool = false) -> void:
 	var id := multiplayer.get_remote_sender_id()
 	if multiplayer.is_server() and not _authed.has(id):
 		return
-	_later(id, _blast_fx.bind(id, pos, normal))
+	_later(id, _blast_fx.bind(id, pos, normal, car), ts)
 
 
-func _blast_fx(id: int, pos: Vector3, normal: Vector3) -> void:
+func _blast_fx(id: int, pos: Vector3, normal: Vector3, car: bool = false) -> void:
 	for rk in get_tree().get_nodes_in_group("remote_rocket"):
 		if is_instance_valid(rk) and int(rk.owner_peer) == id:
 			rk.call("finish_remote")
@@ -143,7 +165,7 @@ func _blast_fx(id: int, pos: Vector3, normal: Vector3) -> void:
 	_last_zone = "blast"
 	_last_weapon = "rpg"
 	_last_hit_ms = Time.get_ticks_msec()
-	ExplosionFx.explode(get_tree().current_scene, pos, normal, false, id)
+	ExplosionFx.explode(get_tree().current_scene, pos, normal, false, id, not car)
 
 
 ## أثر الرصاصة (غبار/دم) يظهر عند كل اللاعبين. kind: 1 = عالم، 2 = دم.
@@ -223,9 +245,15 @@ func _hit(amount: float, zone: String, dir: Vector3, weapon: String = "") -> voi
 	amount = minf(amount, MAX_HIT_DAMAGE)
 	var sender: int = multiplayer.get_remote_sender_id()
 	var from_host_bot: bool = weapon == "bot" and sender == 1   # only the host may claim to be a bot
+	weapon = weapon.left(16)
 	if not from_host_bot:
 		if not _bucket_ok(_hit_bucket, sender, 60.0, 40.0):
 			return   # section 1: damage rate limit per attacker
+		# section 2: the weapon decides the most damage of one hit and how often it can hit (a hit that claims "uzi" can not do 150)
+		var wl: Array = WEAPON_NET_LIMITS.get(weapon, WEAPON_NET_OTHER)
+		amount = minf(amount, float(wl[0]))
+		if not _rl_ok("hitw:" + (weapon if WEAPON_NET_LIMITS.has(weapon) else "other"), sender, float(wl[1]), float(wl[2])):
+			return
 		var me_n := get_tree().get_first_node_in_group("player") as Node3D
 		var att: Node3D = _avatars.get(sender)
 		if me_n != null and att != null and is_instance_valid(att) and att.global_position.distance_to(me_n.global_position) > HIT_MAX_DIST:

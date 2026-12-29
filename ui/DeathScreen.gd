@@ -13,10 +13,10 @@ class_name DeathScreen
 
 const RESPAWN_DELAY: float = 5.0
 const SPECTATE_DELAY: float = 2.6   # ماب الـFPS: بعد "wasted" الشاشة تتنظف ويبدأ المشاهد
-const SpectatorViewScript = preload("res://ui/SpectatorView.gd")
 const LOW_HEALTH_RATIO: float = 0.30
 const HIT_DECAY: float = 1.6
 const SLOW_AUDIO_SCALE: float = 0.35
+const SLOW_TIME_SCALE: float = 0.3   # the whole game (physics, animation, particles) runs in slow motion while the death screen is up
 const GRAY_FADE_TIME: float = 0.7
 const BAND_HEIGHT_RATIO: float = 0.24
 const TEXT_COLOR := Color(0.80, 0.06, 0.09, 1.0)
@@ -47,6 +47,7 @@ var _line_bottom: ColorRect
 var _sweep: ColorRect
 var _fx_tween: Tween
 var _audio_tween: Tween
+var _time_tween: Tween
 var _spec: Node = null
 
 
@@ -62,7 +63,7 @@ func _ready() -> void:
 	_vig_rect.name = "DamageVignette"
 	_vig_rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_vig_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var vshader := load("res://ui/damage_vignette.gdshader") as Shader
+	var vshader := ResourceTrace.load_res("res://ui/damage_vignette.gdshader") as Shader
 	if vshader != null:
 		_vig_material = ShaderMaterial.new()
 		_vig_material.shader = vshader
@@ -76,7 +77,7 @@ func _ready() -> void:
 	_gray_rect.name = "Gray"
 	_gray_rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_gray_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var shader := load("res://ui/death_grayscale.gdshader") as Shader
+	var shader := ResourceTrace.load_res("res://ui/death_grayscale.gdshader") as Shader
 	if shader != null:
 		_gray_material = ShaderMaterial.new()
 		_gray_material.shader = shader
@@ -145,6 +146,7 @@ func _ready() -> void:
 func _exit_tree() -> void:
 	# never leave the whole game's audio slowed down
 	AudioServer.playback_speed_scale = 1.0
+	Engine.time_scale = 1.0
 	if get_viewport() != null and get_viewport().size_changed.is_connected(_layout):
 		get_viewport().size_changed.disconnect(_layout)
 
@@ -219,13 +221,12 @@ func _process(delta: float) -> void:
 		if _sweep.visible:
 			var k: float = fposmod(_t * 0.35, 1.0)
 			_sweep.position = Vector2(lerpf(-_sweep.size.x, _view.x, k), _band.position.y)
-		_t += delta
+		_t += delta / maxf(Engine.time_scale, 0.05)   # real seconds: the slow motion does not stretch the respawn time
 		var hold: bool = _fps_hold()
-		if hold and _spec == null and _t >= SPECTATE_DELAY and _fps_has_targets():
-			_begin_spectate()
 		# ماب الـFPS: ما يرجع يظهر وسط الجولة، ينتظر لين تبدأ الجولة الجاية
 		if _t >= RESPAWN_DELAY and not _respawn_sent and _player != null and not hold:
 			_respawn_sent = true
+			_slow_time(false)
 			_player.call("respawn")
 	if _timer_alpha > 0.005 or _dead:
 		_timer_canvas.queue_redraw()
@@ -253,6 +254,7 @@ func _on_died(_hit_direction: Vector3) -> void:
 	_timer_alpha = 0.0
 
 	_fx_tween = create_tween()
+	_fx_tween.set_ignore_time_scale(true)
 	_fx_tween.set_parallel(true)
 	_fx_tween.tween_method(_set_gray, 0.0, 1.0, GRAY_FADE_TIME).set_trans(Tween.TRANS_SINE)
 	_fx_tween.tween_property(_band, "modulate:a", 1.0, 0.2).set_delay(0.2)
@@ -264,6 +266,7 @@ func _on_died(_hit_direction: Vector3) -> void:
 	_fx_tween.tween_property(_label, "scale", Vector2.ONE, 0.8).set_delay(0.7).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
 	_fx_tween.tween_property(self, "_timer_alpha", 1.0, 0.5).set_delay(0.9)
 	_slow_audio(true)
+	_slow_time(true)
 
 
 func _on_damaged(amount: float, _hit_direction: Vector3) -> void:
@@ -284,24 +287,6 @@ func _fps_has_targets() -> bool:
 	return lan != null and lan.has_method("fps_spectate_list") and not (lan.call("fps_spectate_list") as Array).is_empty()
 
 
-## تنظيف الشاشة (يختفي wasted والرمادي والمؤقت) ثم يفتح مشاهد اللاعبين.
-func _begin_spectate() -> void:
-	_kill_fx_tween()
-	_fx_tween = create_tween()
-	_fx_tween.set_parallel(true)
-	_fx_tween.tween_method(_set_gray, _gray_amount, 0.0, 0.5)
-	_fx_tween.tween_property(_band, "modulate:a", 0.0, 0.4)
-	_fx_tween.tween_property(_label, "modulate:a", 0.0, 0.4)
-	_fx_tween.tween_property(_line_top, "modulate:a", 0.0, 0.4)
-	_fx_tween.tween_property(_line_bottom, "modulate:a", 0.0, 0.4)
-	_fx_tween.tween_property(_sweep, "modulate:a", 0.0, 0.4)
-	_fx_tween.tween_property(self, "_timer_alpha", 0.0, 0.3)
-	_fx_tween.tween_callback(_hide_all).set_delay(0.55)
-	_slow_audio(false)
-	_spec = SpectatorViewScript.new()
-	get_parent().add_child(_spec)
-
-
 func _end_spectate() -> void:
 	if _spec != null and is_instance_valid(_spec):
 		_spec.queue_free()
@@ -315,6 +300,7 @@ func _on_revived() -> void:
 	_respawn_sent = false
 	_kill_fx_tween()
 	_fx_tween = create_tween()
+	_fx_tween.set_ignore_time_scale(true)
 	_fx_tween.set_parallel(true)
 	_fx_tween.tween_method(_set_gray, _gray_amount, 0.0, 0.35)
 	_fx_tween.tween_property(_band, "modulate:a", 0.0, 0.25)
@@ -325,6 +311,7 @@ func _on_revived() -> void:
 	_fx_tween.tween_property(self, "_timer_alpha", 0.0, 0.2)
 	_fx_tween.tween_callback(_hide_all).set_delay(0.4)
 	_slow_audio(false)
+	_slow_time(false)
 
 
 func _hide_all() -> void:
@@ -357,10 +344,25 @@ func _slow_audio(slow: bool) -> void:
 	if _audio_tween != null and _audio_tween.is_valid():
 		_audio_tween.kill()
 	_audio_tween = create_tween()
+	_audio_tween.set_ignore_time_scale(true)
 	_audio_tween.set_trans(Tween.TRANS_SINE)
 	var target: float = SLOW_AUDIO_SCALE if slow else 1.0
 	var duration: float = 0.4 if slow else 0.5
 	_audio_tween.tween_property(AudioServer, "playback_speed_scale", target, duration)
+
+
+## Slow motion of the whole game while the player is dead (single player only: online, every device must run at the same speed).
+func _slow_time(slow: bool) -> void:
+	if _time_tween != null and _time_tween.is_valid():
+		_time_tween.kill()
+	if slow:
+		var lan: Node = get_tree().get_first_node_in_group("lan_net")
+		if _fps_hold() or (lan != null and lan.has_method("is_online") and bool(lan.call("is_online"))):
+			return
+	_time_tween = create_tween()
+	_time_tween.set_ignore_time_scale(true)
+	_time_tween.set_trans(Tween.TRANS_SINE)
+	_time_tween.tween_property(Engine, "time_scale", SLOW_TIME_SCALE if slow else 1.0, 0.35 if slow else 0.25)
 
 
 ## The respawn timer: a dark disc, a red ring around it, and the ring shrinks clockwise until it is gone. No numbers.

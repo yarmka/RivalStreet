@@ -8,7 +8,7 @@ func _ready() -> void:
 	var model: Node3D = null
 	var ps: PackedScene = null
 	if ResourceLoader.exists(MODEL):
-		ps = load(MODEL) as PackedScene
+		ps = ResourceTrace.load_res(MODEL) as PackedScene
 	if ps != null:
 		model = ps.instantiate() as Node3D
 	if model == null:
@@ -25,7 +25,7 @@ func _ready() -> void:
 	cam.name = "FpvCam"
 	cam.fov = CAM_FOV
 	cam.near = 0.08
-	cam.far = 2000.0
+	cam.far = 20000.0
 	cam.position = CAM_OFFSET
 	cam.rotation_degrees.x = CAM_UP_TILT_DEG
 	_tilt.add_child(cam)
@@ -100,7 +100,9 @@ func _physics_process(delta: float) -> void:
 	# never through a wall: if the step would hit something, slide along it
 	var step := vel * delta
 	if step.length() > 0.0001:
-		var q := PhysicsRayQueryParameters3D.create(global_position, global_position + step + step.normalized() * 0.6, 1)
+		var q := _q_step   # PERF: reused query objects (one per call site), only from / to / exclude change
+		q.from = global_position
+		q.to = global_position + step + step.normalized() * 0.6
 		q.exclude = _exclude
 		var h := space.intersect_ray(q)
 		if not h.is_empty():
@@ -116,7 +118,9 @@ func _physics_process(delta: float) -> void:
 func _hover_point(space: PhysicsDirectSpaceState3D) -> Vector3:
 	var base := player.global_position
 	var head := base + Vector3.UP * 1.8
-	var q := PhysicsRayQueryParameters3D.create(head, head + Vector3.UP * (HOVER_HEIGHT + 2.0), 1)
+	var q := _q_hover
+	q.from = head
+	q.to = head + Vector3.UP * (HOVER_HEIGHT + 2.0)
 	q.exclude = _exclude
 	var h := space.intersect_ray(q)
 	var y := base.y + HOVER_HEIGHT
@@ -168,8 +172,15 @@ func _probe(space: PhysicsDirectSpaceState3D) -> Vector3:
 	return push.limit_length(18.0)
 
 
+var _q_step: PhysicsRayQueryParameters3D = PhysicsRayQueryParameters3D.create(Vector3.ZERO, Vector3.ZERO, 1)
+var _q_hover: PhysicsRayQueryParameters3D = PhysicsRayQueryParameters3D.create(Vector3.ZERO, Vector3.ZERO, 1)
+var _q_ray: PhysicsRayQueryParameters3D = PhysicsRayQueryParameters3D.create(Vector3.ZERO, Vector3.ZERO, 1)
+
+
 func _ray(space: PhysicsDirectSpaceState3D, from: Vector3, d: Vector3) -> Dictionary:
-	var q := PhysicsRayQueryParameters3D.create(from, from + d, 1)
+	var q := _q_ray
+	q.from = from
+	q.to = from + d
 	q.exclude = _exclude
 	return space.intersect_ray(q)
 

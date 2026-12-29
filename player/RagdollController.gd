@@ -59,6 +59,52 @@ const LOOSE: float = 1.0
 ## capsule radius multiplier (thicker bodies = limbs stop earlier against the torso and each other)
 const LIMB_THICKEN: float = 1.15
 
+## ---- soft limits (RagdollSoftness) ----
+## With soft_enabled the Jolt limits are only a WIDE backstop (the soft spring / damper does the real slowing down inside them).
+const HARD_BACKSTOP_SCALE: float = 1.35   # cone spans x this
+const HINGE_BACKSTOP_PAD: float = 10.0    # degrees added to both ends of the knee / elbow range
+var soft_enabled: bool = true
+var soft: RagdollSoftness
+
+## ---- muscle tone (active ragdoll) ----
+## Set by set_muscles() for the NEXT start() only; 0 = limp (the old behaviour, used by citizens and every caller that sets nothing).
+var _tone: float = 0.0
+var _tone_rest: float = 0.0
+var _tone_fade: float = 0.0
+
+## ---- body protection (RagdollBrace) ----
+## Set for the NEXT start() only; 0 = no protective movement (death, citizens, every caller that sets nothing).
+var _brace_gain: float = 0.0
+var brace: RagdollBrace
+var roll: RagdollRoll   # tumbling control (player bodies only)
+
+
+func set_brace(strength: float) -> void:
+	_brace_gain = clampf(strength, 0.0, 1.0)
+
+
+## Living knock-down: the muscles resist at first, a little is left while lying. Death: they give way almost at once.
+const KNOCK_TONE: float = 0.22
+const KNOCK_TONE_REST: float = 0.04
+const KNOCK_TONE_FADE: float = 0.6
+const DEATH_TONE: float = 0.2
+const DEATH_TONE_FADE: float = 0.35
+
+
+func set_knock_muscles() -> void:
+	set_muscles(KNOCK_TONE, KNOCK_TONE_REST, KNOCK_TONE_FADE)
+
+
+func set_death_muscles() -> void:
+	set_muscles(DEATH_TONE, 0.0, DEATH_TONE_FADE)
+
+
+## The body holds the shape it had when it fell with strength `tone` (0..1) and relaxes to `rest` over `fade` seconds.
+func set_muscles(tone: float, rest: float, fade: float) -> void:
+	_tone = clampf(tone, 0.0, 1.0)
+	_tone_rest = clampf(rest, 0.0, 1.0)
+	_tone_fade = maxf(fade, 0.0)
+
 const NO_COLLISION: Array = [
 	["Hips", "Spine1"], ["Hips", "LeftUpLeg"], ["Hips", "RightUpLeg"], ["LeftUpLeg", "RightUpLeg"],
 	["Spine1", "Spine2"], ["Spine2", "Head"], ["Spine2", "LeftArm"], ["Spine2", "RightArm"],
@@ -83,7 +129,24 @@ var _safe: Array = []
 var _guard_on: bool = false
 var _recover_n: int = 0
 
+## Citizen ragdolls are built AHEAD (while the body is alive and near, one body per WARM_GAP_MS for the whole city) and kept out of the tree
+## (idle_detached), so a car hit / a shot only has to attach and start them. Before, the first hit built ~33 nodes + 16 joints in one frame
+## (log 2026-12-10: 300-500 ms hitches at NpcDamage._knock / NpcDeath).
+const WARM_GAP_MS: int = 350
+static var _last_warm_ms: int = -100000
+
+static func take_warm_slot() -> bool:
+	var now: int = Time.get_ticks_msec()
+	if now - _last_warm_ms < WARM_GAP_MS:
+		return false
+	_last_warm_ms = now
+	return true
+
 var simulator: PhysicalBoneSimulator3D
+## Idle bodies keep NO physics bones in the world: the whole simulator sits outside the tree until the ragdoll starts (start() attaches it).
+## Measured (log 2026-12-09): 240 PhysicalBone3D, 112 of them kinematic-moving by the skeleton every frame = 112 Jolt body updates per physics step
+## (and 16 joints / bodies per cop pooled under the map). Same mechanism as the vehicle mode, which is already used on every car / heli entry.
+var idle_detached: bool = false
 var skeleton: Skeleton3D
 var bones: Array[PhysicalBone3D] = []
 var active: bool = false
@@ -176,6 +239,8 @@ func build(sk: Skeleton3D, world_mask: int = 1, ragdoll_layer: int = 1 << 7) -> 
 		_configure_joint(pb, part)
 	_exclude_neighbours(by_name)
 	set_collision_off(true)   # idle bones are not solid at all: they blocked cars / helicopters while boarding and gave sudden stops
+	if idle_detached:
+		_detach_idle()
 
 
 func _exclude_neighbours(by_name: Dictionary) -> void:
@@ -193,7 +258,8 @@ func _configure_joint(pb: PhysicalBone3D, part: Array) -> void:
 		_set_hinge(pb, part)
 	else:
 		var lim: Array = joint_limits(String(part[0]))
-		_set_cone(pb, float(lim[0]) * SPAN_SCALE, float(lim[1]) * SPAN_SCALE)
+		var hs: float = HARD_BACKSTOP_SCALE if soft_enabled else 1.0
+		_set_cone(pb, float(lim[0]) * SPAN_SCALE * hs, float(lim[1]) * SPAN_SCALE * hs)
 
 
 var collision_off := false
@@ -232,9 +298,18 @@ func _set_bone_shapes(off: bool) -> void:
 
 ## In a vehicle the ragdoll does not exist at all: the whole simulator (all PhysicalBone3D bodies) is taken OUT of the scene tree, so there
 ## is nothing left in the physics server. Back in the tree on exit / death (start() also does it).
+func _detach_idle() -> void:
+	if active or simulator == null or skeleton == null or not is_instance_valid(skeleton) or not is_instance_valid(simulator):
+		return
+	if simulator.get_parent() == skeleton:
+		skeleton.remove_child(simulator)
+
+
 func set_vehicle_mode(on: bool) -> void:
 	if simulator == null or skeleton == null or not is_instance_valid(skeleton):
 		return
+	if not on and idle_detached and not active:
+		return   # leaving a vehicle: the idle bones stay out of the world, only start() (death / knock-down) brings them back
 	if on:
 		set_collision_off(true)
 		if simulator.get_parent() == skeleton:
@@ -279,6 +354,7 @@ func start(velocity: Vector3, impulse: Vector3 = Vector3.ZERO) -> void:
 		pb.joint_type = jt
 		pb.joint_offset = jo
 		_configure_joint(pb, _part_of(pb))
+	simulator.active = true   # stop() يطفيه: بدون هذا السطر الموتة الثانية تتجمد (العظام تطيح والمجسم واقف)
 	simulator.physical_bones_start_simulation()
 	for pb in bones:
 		pb.linear_velocity = velocity.limit_length(MAX_LIN_SPEED)
@@ -304,6 +380,51 @@ func start(velocity: Vector3, impulse: Vector3 = Vector3.ZERO) -> void:
 	_origin = hips_position()
 	_take_safe_snapshot()
 	_guard_start()
+	if soft_enabled:
+		if soft == null:
+			soft = RagdollSoftness.new()
+			soft.setup(self)
+		soft.begin(_tone)
+		if _tone > _tone_rest:
+			soft.fade_to(_tone_rest, _tone_fade)
+	_tone = 0.0
+	_tone_rest = 0.0
+	if _brace_gain > 0.0:
+		if brace == null:
+			brace = RagdollBrace.new()
+		brace.begin(self, _brace_gain)
+	_brace_gain = 0.0
+	if not npc_mode:
+		if roll == null:
+			roll = RagdollRoll.new()
+		roll.begin(self)
+	ActionGuard.verify(skeleton, "ragdoll", 0.6, _fell_ok, _fell_fix)
+
+
+## Explosion: linear push + random spin on shoulders and legs (see RagdollSoftness.apply_blast).
+func blast(origin: Vector3, power: float, radius: float = 8.0) -> void:
+	if soft != null:
+		soft.apply_blast(origin, power, radius)
+
+
+func _fell_ok() -> bool:
+	if not active:
+		return true
+	var hips := by_short.get("Hips") as PhysicalBone3D
+	if simulator == null or not simulator.is_inside_tree() or not simulator.active or not simulator.is_simulating_physics():
+		return false
+	return hips == null or hips.global_position.distance_to(_origin) > 0.03 or hips.linear_velocity.length() > 0.05
+
+
+func _fell_fix() -> void:
+	_attach()
+	set_collision_off(false, true)
+	simulator.active = true
+	if not simulator.is_simulating_physics():
+		simulator.physical_bones_start_simulation()
+	var hips := by_short.get("Hips") as PhysicalBone3D
+	if hips != null and hips.is_inside_tree():
+		hips.apply_central_impulse(Vector3.DOWN * hips.mass * 1.5)   # دفعة خفيفة تصحي الجسم
 
 
 func _guard_start() -> void:
@@ -387,6 +508,12 @@ func stop() -> void:
 	active = false
 	set_collision_off(true)
 	_guard_stop()
+	if soft != null:
+		soft.end()
+	if brace != null:
+		brace.end()
+	if roll != null:
+		roll.end()
 	simulator.physical_bones_stop_simulation()
 	simulator.active = false
 	for pb in bones:
@@ -396,6 +523,8 @@ func stop() -> void:
 	for m in _muted:
 		if is_instance_valid(m): m.active = true
 	_muted.clear()
+	if idle_detached:
+		call_deferred("_detach_idle")
 
 
 ## True when the body has stopped tumbling (no bone moving or spinning noticeably). The get-up waits for this, otherwise it
@@ -453,7 +582,8 @@ const HINGE_SIGN: float = -1.0
 func _set_hinge(pb: PhysicalBone3D, part: Array) -> void:
 	var nm := String(part[0])
 	var rng: Array = HINGE_RANGE["Leg" if nm.ends_with("Leg") else "ForeArm"]
-	var lo := float(rng[0]); var hi := float(rng[1])
+	var pad: float = HINGE_BACKSTOP_PAD if soft_enabled else 0.0
+	var lo := float(rng[0]) - pad; var hi := float(rng[1]) + pad
 	var sk := skeleton
 	var id := sk.find_bone(_prefix + nm)
 	var child := sk.find_bone(_prefix + String(part[1]))

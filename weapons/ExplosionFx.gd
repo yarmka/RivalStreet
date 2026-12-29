@@ -7,20 +7,31 @@ extends RefCounted
 
 const WeaponSfx = preload("res://ui/WeaponSfx.gd")
 const BulletFx = preload("res://weapons/BulletFx.gd")
+const FireFx = preload("res://weapons/FireFx.gd")
 
 ## Distances from the blast centre (metres, measured to the player's chest).
 const KILL_RADIUS := 10.0       # inside = dies at once
 const DAMAGE_RADIUS := 24.0     # outside KILL: damage 60 -> 8 with distance, plus a light push
 const SHOCK_RADIUS := 50.0      # the visible circular shockwave grows out to this distance
-const SHOCK_FADE_FROM := 40.0   # ...and fades away between this radius and SHOCK_RADIUS
+const SHOCK_FADE_FROM := 12.0   # ...and fades away between this radius and SHOCK_RADIUS
 const SHOCK_TIME := 1.8         # seconds for the wave to reach SHOCK_RADIUS
 const WORLD_RADIUS := 6.0       # blocks / crates / dead bodies
 const CAR_RADIUS := 7.5         # a car whose body centre is closer than this to the blast is thrown, flips and its driver dies
 const WORLD_DAMAGE := 260.0     # at the centre (blocks have 150 hp, crates 100 hp)
 const MAX_SCORCH := 14
 const SCORCH_LIFE := 70.0
-## 1.0 = full effects. Lower (0.5) on weak phones: fewer particles.
-const QUALITY := 1.0
+## Effects quality follows the graphics setting (sky_fx 0/1/2) -> fewer / smaller particles on weak devices.
+static var QUALITY := 1.0
+static var _fx_level := 2
+## Chain reactions (car -> car -> car) used to draw N full explosions in ONE frame. Visuals of a blast close in time+space to the last one are thinned.
+const MERGE_TIME := 0.35
+const MERGE_DIST := 14.0
+static var _last_fx_ms := -100000
+static var _last_fx_pos := Vector3(INF, INF, INF)
+static var _recent_fx := 0
+## Shared materials / meshes: one material per kind instead of a new StandardMaterial3D for every emitter (fewer uniform sets, less CPU per blast).
+static var _mat_cache := {}
+static var _quad_cache := {}
 
 static var _scorch: Array = []
 static var _tex_blob: ImageTexture
@@ -28,6 +39,54 @@ static var _tex_flame: ImageTexture
 static var _tex_scorch: ImageTexture
 static var _tex_ring: ImageTexture
 static var _shock_shader: Shader
+
+
+static func _refresh_quality() -> void:
+	var lvl := 2
+	var gs = load("res://ui/GameSettings.gd")
+	if gs != null:
+		lvl = int(gs.get_value("sky_fx"))
+	_fx_level = clampi(lvl, 0, 2)
+	QUALITY = [0.4, 0.65, 1.0][_fx_level]
+
+
+static func _particle_mat(add: bool, sparks: bool) -> StandardMaterial3D:
+	var key := int(add) * 2 + int(sparks)
+	if _mat_cache.has(key):
+		return _mat_cache[key]
+	var m := StandardMaterial3D.new()
+	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	if add:
+		m.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	m.vertex_color_use_as_albedo = true
+	m.albedo_texture = _blob_texture()
+	m.billboard_keep_scale = true
+	if sparks:
+		m.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+	else:
+		m.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+		m.particles_anim_h_frames = 1
+		m.particles_anim_v_frames = 1
+		m.particles_anim_loop = false
+	_mat_cache[key] = m
+	return m
+
+
+static func _quad(size: float, add: bool, sparks: bool) -> QuadMesh:
+	var key := "%0.2f_%d_%d" % [size, int(add), int(sparks)]
+	if _quad_cache.has(key):
+		return _quad_cache[key]
+	var q := QuadMesh.new()
+	q.size = Vector2.ONE * size
+	if sparks:
+		q.material = _particle_mat(add, sparks)
+	elif add:
+		q.material = FireFx.flame_material(true)
+	else:
+		q.material = FireFx.smoke_material(0.7)
+	_quad_cache[key] = q
+	return q
 
 
 # ───────────────────────────── textures ─────────────────────────────
@@ -50,7 +109,7 @@ static func _blob_texture() -> ImageTexture:
 				var edge := 0.55 + (n - 0.5) * 0.7
 				var a := 1.0 - smoothstep(edge - 0.45, edge + 0.25, r)
 				img.set_pixel(x, y, Color(1, 1, 1, clampf(a, 0.0, 1.0)))
-		_tex_blob = ImageTexture.create_from_image(img)
+		_tex_blob = SafeTex.from_image(img)
 	return _tex_blob
 
 
@@ -80,7 +139,7 @@ static func _flame_texture() -> ImageTexture:
 				var core := (1.0 - smoothstep(0.0, edge * 0.55, d)) * smoothstep(0.35, 1.0, t)
 				var v := clampf(0.55 + core * 0.45 + (n - 0.5) * 0.25, 0.0, 1.0)         # brighter in the middle, darker ragged edges
 				img.set_pixel(x, y, Color(v, v, v, clampf(a, 0.0, 1.0)))
-		_tex_flame = ImageTexture.create_from_image(img)
+		_tex_flame = SafeTex.from_image(img)
 	return _tex_flame
 
 
@@ -145,7 +204,7 @@ static func _scorch_texture() -> ImageTexture:
 				var halo := (1.0 - smoothstep(0.2, 1.0, r)) * 0.25
 				var a := clampf(core * 0.92 + halo, 0.0, 1.0)
 				img.set_pixel(x, y, Color(0.04, 0.035, 0.03, a))
-		_tex_scorch = ImageTexture.create_from_image(img)
+		_tex_scorch = SafeTex.from_image(img)
 	return _tex_scorch
 
 
@@ -159,7 +218,7 @@ static func _ring_texture() -> ImageTexture:
 				var r := Vector2(float(x) - c, float(y) - c).length() / c
 				var a := smoothstep(0.70, 0.90, r) * (1.0 - smoothstep(0.90, 1.0, r))
 				img.set_pixel(x, y, Color(1, 1, 1, a))
-		_tex_ring = ImageTexture.create_from_image(img)
+		_tex_ring = SafeTex.from_image(img)
 	return _tex_ring
 
 
@@ -184,7 +243,10 @@ static func _emit(parent: Node, pos: Vector3, o: Dictionary) -> CPUParticles3D:
 	p.one_shot = true
 	p.emitting = false
 	p.amount = maxi(2, int(float(o.get("count", 20)) * QUALITY))
-	p.lifetime = float(o.get("life", 1.0))
+	var life := float(o.get("life", 1.0))
+	if life > 3.0:
+		life = 3.0 + (life - 3.0) * QUALITY * 0.5   # 14 s smoke -> ~8.5 s high, ~4.4 s low
+	p.lifetime = life
 	p.explosiveness = float(o.get("burst", 1.0))
 	p.randomness = 0.7
 	p.direction = o.get("dir", Vector3.UP)
@@ -212,25 +274,7 @@ static func _emit(parent: Node, pos: Vector3, o: Dictionary) -> CPUParticles3D:
 		p.angular_velocity_min = -40.0
 		p.angular_velocity_max = 40.0
 	p.color_ramp = o["ramp"]
-	var quad := QuadMesh.new()
-	quad.size = Vector2.ONE * float(o.get("size", 1.0))
-	var m := StandardMaterial3D.new()
-	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	if bool(o.get("add", false)):
-		m.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
-	m.vertex_color_use_as_albedo = true
-	m.albedo_texture = _blob_texture()
-	m.billboard_keep_scale = true
-	if bool(o.get("sparks", false)):
-		m.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
-	else:
-		m.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
-		m.particles_anim_h_frames = 1
-		m.particles_anim_v_frames = 1
-		m.particles_anim_loop = false
-	quad.material = m
-	p.mesh = quad
+	p.mesh = _quad(float(o.get("size", 1.0)), bool(o.get("add", false)), bool(o.get("sparks", false)))
 	p.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	parent.add_child(p)
 	p.global_position = pos
@@ -242,7 +286,7 @@ static func _emit(parent: Node, pos: Vector3, o: Dictionary) -> CPUParticles3D:
 static func _light(parent: Node, pos: Vector3, energy: float, rng: float, life: float) -> void:
 	var l := OmniLight3D.new()
 	l.light_color = Color(1.0, 0.62, 0.28)
-	l.light_energy = energy
+	l.light_energy = energy * FireFx.light_mul()
 	l.omni_range = rng
 	l.shadow_enabled = false
 	parent.add_child(l)
@@ -263,7 +307,7 @@ static func _flash_sprite(parent: Node, pos: Vector3, size: float, life: float, 
 	m.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
 	m.billboard_keep_scale = true
 	m.albedo_texture = BulletFx._glow_texture()
-	m.albedo_color = col
+	m.albedo_color = Color(col.r, col.g, col.b, col.a * FireFx.glow_mul())
 	q.material = m
 	mi.mesh = q
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
@@ -305,29 +349,31 @@ static func _ring(parent: Node, pos: Vector3, n: Vector3, max_r: float, life: fl
 ## Air-blast shockwave: an invisible sphere that BENDS the picture behind it (screen refraction) with a thin bright condensation
 ## rim, growing fast to SHOCK_RADIUS (80 m) like the visible pressure wave of a real explosion. A low dust ring runs along the ground.
 static func _shockwave(root: Node, pos: Vector3, n: Vector3) -> void:
+	if _fx_level < 2:
+		return   # screen-copy refraction is the most expensive part of the blast on phones
 	if _shock_shader == null:
 		_shock_shader = Shader.new()
 		_shock_shader.code = """shader_type spatial;
 render_mode unshaded, cull_disabled, depth_draw_never;
-uniform sampler2D screen_tex : hint_screen_texture, filter_linear_mipmap;
+uniform sampler2D screen_tex : hint_screen_texture, filter_linear;
 uniform float strength = 1.0;
 void fragment() {
 	vec3 nrm = normalize(NORMAL);
 	float f = pow(1.0 - abs(dot(nrm, normalize(VIEW))), 2.2);
 	float rim = smoothstep(0.55, 0.95, f);
-	vec2 off = nrm.xy * f * 0.045 * strength;
+	vec2 off = nrm.xy * f * 0.016 * strength;
 	vec3 col = texture(screen_tex, SCREEN_UV + off).rgb;
-	col += vec3(1.0, 0.95, 0.85) * rim * 0.22 * strength;
+	col += vec3(1.0, 0.95, 0.85) * rim * 0.04 * strength;
 	ALBEDO = col;
-	ALPHA = smoothstep(0.08, 0.30, f) * clamp(strength * 1.4, 0.0, 1.0);
+	ALPHA = smoothstep(0.08, 0.30, f) * clamp(strength * 0.4, 0.0, 0.4);
 }
 """
 	var mi := MeshInstance3D.new()
 	var sm := SphereMesh.new()
 	sm.radius = 1.0
 	sm.height = 2.0
-	sm.radial_segments = 40
-	sm.rings = 20
+	sm.radial_segments = 20
+	sm.rings = 10
 	var mat := ShaderMaterial.new()
 	mat.shader = _shock_shader
 	mat.set_shader_parameter("strength", 1.0)
@@ -456,17 +502,30 @@ static func launch(root: Node, muzzle: Vector3, dir: Vector3) -> void:
 # ───────────────────────────── explosion ─────────────────────────────
 
 ## pos / normal: the impact point and the surface normal. world_damage: only the shooter's device damages blocks (sent to everyone).
-static func explode(root: Node, pos: Vector3, normal: Vector3, world_damage: bool, shooter: int = 0) -> void:
+static func explode(root: Node, pos: Vector3, normal: Vector3, world_damage: bool, shooter: int = 0, shock: bool = true) -> void:
 	if root == null or not root.is_inside_tree():
 		return
+	push_warning("BREADCRUMB explosion: start")   # a freeze after this line = the explosion build
 	var n := normal.normalized() if normal.length() > 0.1 else Vector3.UP
-	_visuals(root, pos, n)
+	_visuals(root, pos, n, shock)   # shock = false: a CAR explosion (no shock wave, no ground dust ring)
 	_sound(root, pos)
 	_local_player(root, pos)
 	_world(root, pos, world_damage)
+	# frame +1: citizens (raycasts) ; frame +2: cars (a car that explodes here starts its own blast on a NEW frame, not inside this one)
+	root.get_tree().process_frame.connect(_late_citizens.bind(root, pos, shooter), CONNECT_ONE_SHOT)
+
+
+static func _late_citizens(root: Node, pos: Vector3, shooter: int) -> void:
+	if not is_instance_valid(root) or not root.is_inside_tree():
+		return
 	NpcWorld.report_danger(pos, 160.0, false)   # RivalStreet S5: citizens flee from the blast
 	_citizens(root, pos, shooter)
-	_vehicles(root, pos, shooter)
+	root.get_tree().process_frame.connect(_late_vehicles.bind(root, pos, shooter), CONNECT_ONE_SHOT)
+
+
+static func _late_vehicles(root: Node, pos: Vector3, shooter: int) -> void:
+	if is_instance_valid(root) and root.is_inside_tree():
+		_vehicles(root, pos, shooter)
 
 
 ## Cars (traffic cars + the players' cars): thrown away a little, tumble by the side that was hit, driver dies at once.
@@ -480,6 +539,9 @@ static func _vehicles(root: Node, pos: Vector3, shooter: int) -> void:
 		if is_instance_valid(n) and n.has_method("blast_hit"):
 			n.call("blast_hit", pos, shooter)
 	for n in tree.get_nodes_in_group("police_cars"):   # police cars (+ the Tiger): health, they explode at 0
+		if is_instance_valid(n) and n.has_method("blast_hit"):
+			n.call("blast_hit", pos, shooter)
+	for n in tree.get_nodes_in_group("motorcycles"):   # دراجتي: صاروخ / مسيرة / انفجار
 		if is_instance_valid(n) and n.has_method("blast_hit"):
 			n.call("blast_hit", pos, shooter)
 	for g in ["helicopters", "heli_puppets"]:   # one rocket destroys a helicopter completely
@@ -518,15 +580,31 @@ static func _citizens(root: Node, pos: Vector3, shooter: int = 0) -> void:
 			a.call("blast_hit", lerpf(60.0, 8.0, t), dir, lerpf(4.0, 1.0, t))
 
 
-static func _visuals(root: Node, pos: Vector3, n: Vector3) -> void:
+static func _visuals(root: Node, pos: Vector3, n: Vector3, shock: bool = true) -> void:
+	_refresh_quality()
+	var now := Time.get_ticks_msec()
+	var chained := (now - _last_fx_ms) < int(MERGE_TIME * 1000.0)
+	_recent_fx = _recent_fx + 1 if chained else 0
+	var near_last := chained and pos.distance_to(_last_fx_pos) < MERGE_DIST
+	_last_fx_ms = now
+	_last_fx_pos = pos
+	if near_last or _recent_fx >= 2:
+		# second/third car of a chain reaction: a small fireball only (the first blast already filled the screen with smoke)
+		var fire2 := _ramp([[0.0, Color(1.0, 0.9, 0.6, 1.0)], [0.5, Color(0.9, 0.35, 0.08, 0.6)], [1.0, Color(0.1, 0.04, 0.02, 0.0)]])
+		_flash_sprite(root, pos + n * 0.9, 20.0, 0.3, Color(1.0, 0.7, 0.3, 1.0))
+		_emit(root, pos + n * 0.6, {"count": 18, "life": 1.2, "dir": n, "spread": 100.0, "vmin": 3.0, "vmax": 10.0, "damp": 2.4, "grav": 3.5,
+				"size": 3.6, "scale": Vector2(0.5, 1.8), "ramp": fire2, "add": true, "radius": 1.0})
+		_scorch_mark(root, pos, n, 6.0)
+		return
 	var c := pos + n * 0.6
-	# fiery flash at the moment of impact: blinding white-yellow core, orange bloom, hot light
-	_light(root, pos + n * 1.5, 120.0, 90.0, 0.7)
-	_flash_sprite(root, c + n * 0.3, 48.0, 0.18, Color(1.0, 1.0, 0.9, 1.0))
-	_flash_sprite(root, c + n * 0.3, 30.0, 0.30, Color(1.0, 0.9, 0.55, 1.0))
-	_flash_sprite(root, c + n * 0.8, 30.0, 0.5, Color(1.0, 0.55, 0.12, 1.0))
-	_flash_sprite(root, c + n * 1.2, 18.0, 0.8, Color(1.0, 0.32, 0.06, 1.0))
-	_shockwave(root, pos, n)
+	# fiery flash: range 90 m lit EVERY mesh around (per-object light limit on the Mobile renderer) -> 28 m is enough and far cheaper
+	_light(root, pos + n * 1.5, 18.0, 28.0, 0.6)
+	_flash_sprite(root, c + n * 0.3, 40.0, 0.18, Color(1.0, 1.0, 0.9, 1.0))
+	_flash_sprite(root, c + n * 0.8, 28.0, 0.45, Color(1.0, 0.55, 0.12, 1.0))
+	if _fx_level >= 1:
+		_flash_sprite(root, c + n * 1.2, 18.0, 0.8, Color(1.0, 0.32, 0.06, 1.0))
+	if shock:
+		_shockwave(root, pos, n)
 	var fire := _ramp([[0.0, Color(1.0, 0.96, 0.7, 1.0)], [0.18, Color(1.0, 0.68, 0.2, 0.95)], [0.5, Color(0.85, 0.28, 0.06, 0.65)],
 			[1.0, Color(0.1, 0.04, 0.02, 0.0)]])
 	var core := _ramp([[0.0, Color(1.0, 1.0, 0.85, 1.0)], [0.4, Color(1.0, 0.8, 0.35, 0.8)], [1.0, Color(1.0, 0.4, 0.1, 0.0)]])
@@ -537,7 +615,7 @@ static func _visuals(root: Node, pos: Vector3, n: Vector3) -> void:
 	var dust := _ramp([[0.0, Color(0.55, 0.47, 0.36, 0.6)], [0.5, Color(0.6, 0.55, 0.48, 0.3)], [1.0, Color(0.62, 0.58, 0.52, 0.0)]])
 	var debris := _ramp([[0.0, Color(0.16, 0.12, 0.09, 1.0)], [0.8, Color(0.16, 0.12, 0.09, 0.9)], [1.0, Color(0.16, 0.12, 0.09, 0.0)]])
 	# fast fire jets thrown out by the first instant of the blast
-	_emit(root, c, {"count": 40, "life": 0.5, "dir": n, "spread": 110.0, "vmin": 14.0, "vmax": 34.0, "damp": 3.5,
+	_emit(root, c, {"count": 40, "life": 0.5, "dir": n, "spread": 110.0, "vmin": 6.0, "vmax": 16.0, "damp": 3.5,
 			"size": 6.0, "scale": Vector2(0.8, 1.6), "ramp": core, "add": true, "radius": 0.4})
 	# hot white core flash, then the rolling fireball that rises and cools
 	_emit(root, c, {"count": 14, "life": 0.55, "dir": n, "spread": 90.0, "vmin": 2.0, "vmax": 8.0, "damp": 3.0,
@@ -551,14 +629,15 @@ static func _visuals(root: Node, pos: Vector3, n: Vector3) -> void:
 	_emit(root, c, {"count": 22, "life": 2.4, "dir": n, "spread": 65.0, "vmin": 9.0, "vmax": 24.0, "grav": -20.0, "size": 0.3,
 			"scale": Vector2(1.0, 0.8), "ramp": debris, "sparks": true})
 	# billowing dark smoke that expands slowly and hangs around
-	_emit(root, c + n * 0.5, {"count": 40, "life": 12.0, "dir": n, "spread": 60.0, "vmin": 2.5, "vmax": 9.0, "damp": 1.5, "grav": 1.2,
-			"size": 5.5, "scale": Vector2(0.6, 3.2), "ramp": smoke, "radius": 1.5, "burst": 0.6})
+	_emit(root, c + n * 0.5, {"count": 28, "life": 12.0, "dir": n, "spread": 60.0, "vmin": 2.5, "vmax": 9.0, "damp": 1.5, "grav": 1.2,
+			"size": 4.5, "scale": Vector2(0.6, 2.6), "ramp": smoke, "radius": 1.5, "burst": 0.6})
 	# rising column (mushroom stem) that drifts up and spreads
-	_emit(root, c + n * 0.8, {"count": 30, "life": 14.0, "dir": n, "spread": 12.0, "vmin": 6.0, "vmax": 13.0, "damp": 1.1, "grav": 1.8,
-			"size": 4.6, "scale": Vector2(0.6, 3.6), "ramp": smoke, "burst": 0.3, "radius": 0.7})
+	_emit(root, c + n * 0.8, {"count": 18, "life": 14.0, "dir": n, "spread": 12.0, "vmin": 6.0, "vmax": 13.0, "damp": 1.1, "grav": 1.8,
+			"size": 4.0, "scale": Vector2(0.6, 3.0), "ramp": smoke, "burst": 0.3, "radius": 0.7})
 	# dust ring rolling out along the ground
-	_emit(root, pos + n * 0.4, {"count": 26, "life": 5.0, "dir": n, "spread": 88.0, "vmin": 6.0, "vmax": 15.0, "damp": 2.4,
-			"size": 3.4, "scale": Vector2(0.6, 2.6), "ramp": dust, "radius": 0.8})
+	if shock:
+		_emit(root, pos + n * 0.4, {"count": 26, "life": 5.0, "dir": n, "spread": 88.0, "vmin": 6.0, "vmax": 15.0, "damp": 2.4,
+				"size": 3.4, "scale": Vector2(0.6, 2.6), "ramp": dust, "radius": 0.8})
 	# flames that keep burning on the ground a while, with thin smoke over them
 	_emit(root, pos + n * 0.3, {"count": 16, "life": 3.6, "dir": n, "spread": 28.0, "vmin": 0.6, "vmax": 2.4, "grav": 1.2,
 			"size": 1.5, "scale": Vector2(1.0, 0.3), "ramp": fire, "add": true, "burst": 0.15, "radius": 2.0})
@@ -647,7 +726,10 @@ static func _world(root: Node, pos: Vector3, apply_damage: bool) -> void:
 		seen[col] = true
 		if (col as Node).is_in_group("player") or (col as Node).is_in_group("remote_player") or (col as Node).is_in_group("police_cars"):
 			continue   # (police cars take blasts through blast_hit, see _vehicles)
-		if (col as Node).get_parent() is CarVehicle:   # a car's chassis: Car.blast_hit() decides
+		# a car's chassis: Car.blast_hit() decides. (No "is CarVehicle" here on purpose: naming the class made a script dependency cycle
+		# Car chain -> CharacterPlayer -> WeaponBase -> ExplosionFx -> CarVehicle -> Car chain, so Car.gd failed to compile. Cars join the "cars" group in CarSetup.)
+		var col_par: Node = (col as Node).get_parent()
+		if col_par != null and col_par.is_in_group("cars"):
 			continue
 		var cp: Vector3 = (col as Node3D).global_position
 		var d := pos.distance_to(cp)

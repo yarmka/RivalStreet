@@ -1,6 +1,7 @@
 extends RefCounted
-## Palm trees along the sidewalks (CityRoot local metres). RE-BAKED 2026-12-05: only where the whole 1.7 m planter square is on free pavement
-## (>= 1.2 m from any building, off the street, >= 1.25 m from a citizen route, >= 3.2 m from a lamp). Generated from the baked street grid: one orderly line of palms
-## per curb (every ~12 m, alternating two palm types, 1.8 m behind the curb), none near lamps, traffic lights, buildings or corners.
+## Palm trees along the sidewalks (CityRoot local metres). Nothing is baked by a tool any more (section 5): the list is generated at start-up
+## from the street plan (world/city2/CityNet.gd), one orderly line per curb on the outer side of the sidewalk, away from lamps, traffic lights,
+## junctions and bridges. Change the street plan and the palms follow by themselves.
 ## Format: type (0 = palm_a, 1 = palm_b), x, z, yaw (deg), scale
-const PALMS: Array = [0,-145.05,-165.3,7,1.04,1,-153.55,-150.65,319,0.92,0,-143.05,-150.65,325,1.05,1,-200.55,-122.15,226,1.07,0,-188.55,-122.15,94,0.94,1,-196.05,-107.8,284,1.02,0,-43.05,-107.8,38,1.07,1,-260.55,-107.65,351,0.96,0,-250.05,-107.65,283,0.92,1,56.7,-79.3,223,0.98,0,-277.05,-48.8,213,0.97,1,-205.05,-50.3,117,0.97,0,-145.05,-50.3,22,1.08,1,-191.3,-35.65,142,1.04,0,-158.3,-35.65,269,1.06,1,-149.3,-35.65,293,0.95,0,-141.8,-35.65,336,1,1,-186.8,-21.3,195,1.07,0,-144.8,-21.3,246,0.99,1,-42.8,-21.3,306,1.01,0,-187.05,-6.65,256,1.04,1,-148.05,-6.65,345,1.02,0,-140.55,-6.65,313,1.03,1,-130.05,-6.65,260,0.99,0,-98.55,-6.65,35,0.93,1,35.7,-8.15,250,0.99,0,-236.85,-131.35,100,0.94,1,-236.85,-120.85,264,1.04,0,-236.85,-113.35,49,1.06,1,-222.5,-27.85,302,0.98,0,-194,-156.85,96,0.99,1,-194,-12.85,308,0.96,0,-179.35,-153.85,229,0.96,1,-179.35,-143.35,121,1.03,0,-179.35,-131.35,68,1.07,1,-179.35,-102.85,241,0.95,0,-179.35,-16.35,292,1.05,1,-121.35,-83.35,325,1.05,0,-93.75,-74.35,112,1.07,1,-63.85,-6.35,208,0.95,0,-50,-99.35,7,1.05,1,-50,-40.85,344,1.03,0,-50,-10.85,162,0.97,1,-50,-0.35,43,0.93,0,-35.5,-138.85,261,1.07,1,-6.35,-153.85,117,1.02,0,-6.35,-143.35,265,1.07,1,-6.35,-30.85,84,0.99,0,-6.35,-21.85,156,1.03,1,-6.35,-11.35,127,0.96]
+const _Net = preload("res://world/city2/CityNet.gd")
+static var PALMS: Array = _Net.palms()

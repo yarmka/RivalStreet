@@ -17,6 +17,21 @@ func _death_cam_focus(hips: Vector3) -> Vector3:
 	return f
 
 
+const FirstPersonBody = preload("res://player/FirstPersonBody.gd")
+var _fp_rig: RefCounted = null
+var _fp_extra := Vector2.ZERO
+
+
+## First person: keeps the lens in front of / above the animated neck (player/FirstPersonBody.gd).
+func _fp_rig_update(delta: float) -> void:
+	if _fp_rig == null:
+		_fp_rig = FirstPersonBody.new()
+	if _first_person and not _dead and not _knocked and not car_busy:
+		_fp_extra = _fp_rig.update(self, camera, _target_skeleton, delta)
+	else:
+		_fp_extra = _fp_rig.update(self, null, null, delta)
+
+
 func _process(delta: float) -> void:
 	# Camera work runs per rendered frame (not per physics tick) so it stays smooth on 90/120 Hz phones.
 	if camera == null:
@@ -59,7 +74,8 @@ func _process(delta: float) -> void:
 		camera.v_offset = tr_d.y
 		camera.rotation.z = lerpf(camera.rotation.z, 0.0, camera_blend)
 		return
-	_pivot_base_y = lerpf(_pivot_base_y, _camera_target_height(), camera_blend)
+	_fp_rig_update(delta)
+	_pivot_base_y = lerpf(_pivot_base_y, _camera_target_height() + _fp_extra.y, camera_blend)
 	var back_dir := Vector3(camera_pivot.global_basis.z.x, 0.0, camera_pivot.global_basis.z.z)
 	var toward: float = 0.0
 	if back_dir.length_squared() > 0.0001 and not _first_person:
@@ -75,7 +91,7 @@ func _process(delta: float) -> void:
 	spring_arm.position.x = lerpf(spring_arm.position.x, shoulder_target, camera_blend)
 	# NOTE: never write camera.position.z: SpringArm3D owns it (it places the camera at the arm length every
 	# physics tick). The first-person forward nudge therefore moves the arm itself.
-	var forward_target: float = -FIRST_PERSON_CAMERA_FORWARD if _first_person else -FIRST_PERSON_CAMERA_FORWARD * scope_ease
+	var forward_target: float = -(FIRST_PERSON_CAMERA_FORWARD + _fp_extra.x) if _first_person else -FIRST_PERSON_CAMERA_FORWARD * scope_ease
 	spring_arm.position.z = lerpf(spring_arm.position.z, forward_target, camera_blend)
 	_update_camera_follow(delta)
 	_update_camera_effects(delta, _camera_running, _camera_sprinting)
@@ -200,7 +216,7 @@ func _update_speed_lines(target: float, delta: float) -> void:
 			_speed_rect.visible = false
 		return
 	if _speed_rect == null or not is_instance_valid(_speed_rect):
-		var shader := load("res://ui/speed_lines.gdshader") as Shader
+		var shader := ResourceTrace.load_res("res://ui/speed_lines.gdshader") as Shader
 		if shader == null:
 			return
 		_speed_layer = CanvasLayer.new()

@@ -140,11 +140,8 @@ func _fps_cine_start(winner: String) -> void:
 	_fps_cine_stop()
 	var pl := get_tree().get_first_node_in_group("player")
 	if pl != null and not (pl.has_method("is_dead") and bool(pl.call("is_dead"))):
-		pl.set("controls_locked", true)
+		pl.call("set_lock", &"match", true)
 		_fps_locked = true
-	_fps_cine = FpsRoundCinematicScript.new()
-	_fps_cine.set("winner", winner)
-	get_tree().current_scene.add_child(_fps_cine)
 
 
 func _fps_cine_stop() -> void:
@@ -155,7 +152,7 @@ func _fps_cine_stop() -> void:
 		_fps_locked = false
 		var pl := get_tree().get_first_node_in_group("player")
 		if pl != null:
-			pl.set("controls_locked", false)
+			pl.call("set_lock", &"match", false)
 
 
 ## نهاية المباراة: شاشة النهاية + مكافأة الفريق الفائز (مرة وحدة لكل لاعب).
@@ -163,20 +160,13 @@ func _fps_end_start(winner: String, team: String) -> void:
 	_fps_end_stop()
 	var pl := get_tree().get_first_node_in_group("player")
 	if pl != null and not _fps_locked and not (pl.has_method("is_dead") and bool(pl.call("is_dead"))):
-		pl.set("controls_locked", true)
+		pl.call("set_lock", &"match", true)
 		_fps_locked = true
 	var prize: int = 0
 	if winner != "" and team == winner and not _fps_paid:
 		_fps_paid = true
 		prize = FPS_PRIZE
 		Wallet.add_prize(prize, "fps_win")
-	_fps_end = FpsMatchEndScript.new()
-	_fps_end.set("winner", winner)
-	_fps_end.set("red", int(fps.get("red", 0)))
-	_fps_end.set("blue", int(fps.get("blue", 0)))
-	_fps_end.set("prize", prize)
-	_fps_end.set("seconds", FPS_OVER_GAP)
-	get_tree().current_scene.add_child(_fps_end)
 
 
 func _fps_end_stop() -> void:
@@ -187,7 +177,7 @@ func _fps_end_stop() -> void:
 		_fps_locked = false
 		var pl := get_tree().get_first_node_in_group("player")
 		if pl != null:
-			pl.set("controls_locked", false)
+			pl.call("set_lock", &"match", false)
 
 
 ## الهوست: ينهي المباراة، يفضي الفرق، ويرجّع الكل لاختيار الفريق.
